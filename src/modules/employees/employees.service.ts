@@ -1,0 +1,436 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectModel } from '@nestjs/sequelize';
+import { Op } from 'sequelize';
+import { Employee } from './models/employee.model';
+import { EmployeeDocument } from './models/employee-document.model';
+import { Department } from '../departments/models/department.model';
+import { Designation } from '../designations/models/designation.model';
+import { User } from '../users/models/user.model';
+import { Role } from '../roles/models/role.model';
+import { Team } from '../teams/models/team.model';
+import { CreateEmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
+import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
+import { ActivityLogsService } from '../activity-logs/activity-logs.service';
+import { UploadsService } from '../uploads/uploads.service';
+import { AuthService } from '../auth/auth.service';
+
+@Injectable()
+export class EmployeesService {
+  constructor(
+    @InjectModel(Employee) private readonly employeeModel: typeof Employee,
+    @InjectModel(EmployeeDocument) private readonly documentModel: typeof EmployeeDocument,
+    @InjectModel(Department) private readonly departmentModel: typeof Department,
+    @InjectModel(Designation) private readonly designationModel: typeof Designation,
+    private readonly activityLogsService: ActivityLogsService,
+    private readonly uploadsService: UploadsService,
+    private readonly authService: AuthService,
+  ) {}
+
+  private async generateEmployeeCode(organizationId: string): Promise<string> {
+    const count = await this.employeeModel.count({
+      where: { organizationId },
+      paranoid: false,
+    });
+    return `EMP-${String(count + 1).padStart(4, '0')}`;
+  }
+
+  async findAll(
+    organizationId: string,
+    query: PaginationQueryDto & {
+      departmentId?: string;
+      designationId?: string;
+      employmentStatus?: string;
+      employmentType?: string;
+    },
+  ) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const where: Record<string, unknown> = { organizationId };
+
+    if (query.departmentId) where.departmentId = query.departmentId;
+    if (query.designationId) where.designationId = query.designationId;
+    if (query.employmentStatus) where.employmentStatus = query.employmentStatus;
+    if (query.employmentType) where.employmentType = query.employmentType;
+    if (query.search) {
+      where[Op.or as unknown as string] = [
+        { firstName: { [Op.like]: `%${query.search}%` } },
+        { lastName: { [Op.like]: `%${query.search}%` } },
+        { email: { [Op.like]: `%${query.search}%` } },
+        { employeeCode: { [Op.like]: `%${query.search}%` } },
+        { workLocation: { [Op.like]: `%${query.search}%` } },
+      ];
+    }
+
+    const allowedSort = ['firstName', 'lastName', 'employeeCode', 'joiningDate', 'employmentStatus', 'createdAt'];
+    const sortBy = allowedSort.includes(query.sortBy ?? '') ? query.sortBy! : 'createdAt';
+    const sortOrder = (query.sortOrder ?? 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+
+    const { rows, count } = await this.employeeModel.findAndCountAll({
+      where,
+      include: [
+        { model: Department, attributes: ['id', 'name', 'code'] },
+        { model: Designation, attributes: ['id', 'name', 'code'] },
+        { model: Employee, as: 'reportingManager', attributes: ['id', 'firstName', 'lastName', 'email'] },
+        {
+          model: User,
+          attributes: ['id', 'email', 'status', 'lastLoginAt'],
+          include: [{ model: Role, attributes: ['id', 'name', 'slug'] }],
+        },
+      ],
+      order: [[sortBy, sortOrder]],
+      limit,
+      offset: (page - 1) * limit,
+      distinct: true,
+    });
+
+    return buildPaginatedResult(rows, count, page, limit);
+  }
+
+  async findOne(organizationId: string, id: string) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId },
+      include: [
+        { model: Department, attributes: ['id', 'name', 'code'] },
+        { model: Designation, attributes: ['id', 'name', 'code', 'level'] },
+        {
+          model: Employee,
+          as: 'reportingManager',
+          attributes: ['id', 'employeeCode', 'firstName', 'lastName', 'email', 'profilePhotoUrl'],
+        },
+        {
+          model: User,
+          attributes: ['id', 'email', 'status', 'lastLoginAt', 'isEmailVerified'],
+          include: [{ model: Role, attributes: ['id', 'name', 'slug'] }],
+        },
+        { model: Team, attributes: ['id', 'name', 'code', 'status'] },
+        { model: EmployeeDocument },
+      ],
+    });
+    if (!emp) {
+      throw new NotFoundException('Employee not found');
+    }
+    return emp;
+  }
+
+  async create(actor: AuthenticatedUser, dto: CreateEmployeeDto) {
+    const email = dto.email.toLowerCase().trim();
+    const existingEmail = await this.employeeModel.findOne({
+      where: { organizationId: actor.organizationId, email },
+    });
+    if (existingEmail) {
+      throw new ConflictException(`Employee with email "${email}" already exists`);
+    }
+
+    const employeeCode = dto.employeeCode?.trim().toUpperCase() || (await this.generateEmployeeCode(actor.organizationId));
+    const existingCode = await this.employeeModel.findOne({
+      where: { organizationId: actor.organizationId, employeeCode },
+    });
+    if (existingCode) {
+      throw new ConflictException(`Employee code "${employeeCode}" already exists`);
+    }
+
+    if (dto.departmentId) {
+      const dept = await this.departmentModel.findOne({
+        where: { id: dto.departmentId, organizationId: actor.organizationId },
+      });
+      if (!dept) throw new NotFoundException('Department not found in this organization');
+    }
+    if (dto.designationId) {
+      const des = await this.designationModel.findOne({
+        where: { id: dto.designationId, organizationId: actor.organizationId },
+      });
+      if (!des) throw new NotFoundException('Designation not found in this organization');
+    }
+    if (dto.reportingManagerId) {
+      const mgr = await this.employeeModel.findOne({
+        where: { id: dto.reportingManagerId, organizationId: actor.organizationId },
+      });
+      if (!mgr) throw new NotFoundException('Reporting manager not found in this organization');
+    }
+
+    const emp = await this.employeeModel.create({
+      organizationId: actor.organizationId,
+      employeeCode,
+      firstName: dto.firstName.trim(),
+      lastName: dto.lastName.trim(),
+      email,
+      phone: dto.phone ?? null,
+      gender: dto.gender ?? null,
+      dateOfBirth: dto.dateOfBirth ?? null,
+      designationId: dto.designationId ?? null,
+      departmentId: dto.departmentId ?? null,
+      reportingManagerId: dto.reportingManagerId ?? null,
+      joiningDate: dto.joiningDate ?? null,
+      employmentType: dto.employmentType ?? 'full_time',
+      employmentStatus: dto.employmentStatus ?? 'active',
+      workLocation: dto.workLocation ?? null,
+      skills: dto.skills ?? [],
+      experienceYears: dto.experienceYears ?? 0,
+      emergencyContact: dto.emergencyContact ?? null,
+      address: dto.address ?? null,
+      createdBy: actor.userId,
+      updatedBy: actor.userId,
+    } as Employee);
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'created',
+      summary: `Added employee ${emp.firstName} ${emp.lastName} (${emp.employeeCode})`,
+    });
+
+    let invitation: Record<string, unknown> | null = null;
+    if (dto.sendInvitation) {
+      invitation = await this.authService.inviteUser(actor, {
+        email: emp.email,
+        employeeId: emp.id,
+        roleId: dto.inviteRoleId,
+      });
+    }
+
+    const fullEmployee = await this.findOne(actor.organizationId, emp.id);
+    return { employee: fullEmployee, invitation };
+  }
+
+  async update(actor: AuthenticatedUser, id: string, dto: UpdateEmployeeDto) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    if (dto.reportingManagerId && dto.reportingManagerId === id) {
+      throw new BadRequestException('An employee cannot be their own reporting manager');
+    }
+
+    await emp.update({
+      ...dto,
+      email: dto.email ? dto.email.toLowerCase().trim() : emp.email,
+      updatedBy: actor.userId,
+    });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'updated',
+      summary: `Updated employee ${emp.firstName} ${emp.lastName}`,
+    });
+
+    return this.findOne(actor.organizationId, emp.id);
+  }
+
+  async updateStatus(
+    actor: AuthenticatedUser,
+    id: string,
+    employmentStatus: 'active' | 'inactive' | 'on_leave' | 'probation' | 'terminated',
+  ) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    await emp.update({ employmentStatus, updatedBy: actor.userId });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'status_changed',
+      summary: `Changed ${emp.firstName} ${emp.lastName} status to ${employmentStatus}`,
+    });
+
+    return emp;
+  }
+
+  async remove(actor: AuthenticatedUser, id: string) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    await emp.destroy();
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'deleted',
+      summary: `Removed employee ${emp.firstName} ${emp.lastName} (${emp.employeeCode})`,
+    });
+
+    return { deleted: true };
+  }
+
+  async uploadPhoto(actor: AuthenticatedUser, id: string, file: Express.Multer.File) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const saved = this.uploadsService.saveFile(file, actor.organizationId, 'avatars', ['image/']);
+    await emp.update({ profilePhotoUrl: saved.url, updatedBy: actor.userId });
+
+    return { profilePhotoUrl: saved.url };
+  }
+
+  async uploadDocument(
+    actor: AuthenticatedUser,
+    employeeId: string,
+    file: Express.Multer.File,
+    title?: string,
+    category = 'general',
+  ) {
+    const emp = await this.employeeModel.findOne({
+      where: { id: employeeId, organizationId: actor.organizationId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const saved = this.uploadsService.saveFile(file, actor.organizationId, 'documents', [
+      'application/pdf',
+      'image/',
+      'text/',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument',
+    ]);
+
+    const doc = await this.documentModel.create({
+      organizationId: actor.organizationId,
+      employeeId: emp.id,
+      title: title || saved.fileName,
+      category,
+      fileName: saved.fileName,
+      fileUrl: saved.url,
+      mimeType: saved.mimeType,
+      fileSize: saved.fileSize,
+      uploadedBy: actor.userId,
+    } as EmployeeDocument);
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'document_uploaded',
+      summary: `Uploaded document "${doc.title}" for ${emp.firstName} ${emp.lastName}`,
+    });
+
+    return doc;
+  }
+
+  async deleteDocument(actor: AuthenticatedUser, employeeId: string, docId: string) {
+    const doc = await this.documentModel.findOne({
+      where: { id: docId, employeeId, organizationId: actor.organizationId },
+    });
+    if (!doc) throw new NotFoundException('Document not found');
+    await doc.destroy();
+    return { deleted: true };
+  }
+
+  async exportCsv(organizationId: string): Promise<string> {
+    const employees = await this.employeeModel.findAll({
+      where: { organizationId },
+      include: [
+        { model: Department, attributes: ['name', 'code'] },
+        { model: Designation, attributes: ['name'] },
+      ],
+      order: [['employeeCode', 'ASC']],
+    });
+
+    const escape = (val: unknown) => {
+      const str = val == null ? '' : String(val);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const headers = [
+      'employeeCode',
+      'firstName',
+      'lastName',
+      'email',
+      'phone',
+      'department',
+      'designation',
+      'employmentType',
+      'employmentStatus',
+      'joiningDate',
+      'workLocation',
+      'experienceYears',
+    ];
+
+    const lines = [headers.join(',')];
+    for (const e of employees) {
+      lines.push(
+        [
+          e.employeeCode,
+          e.firstName,
+          e.lastName,
+          e.email,
+          e.phone ?? '',
+          e.department?.name ?? '',
+          e.designation?.name ?? '',
+          e.employmentType,
+          e.employmentStatus,
+          e.joiningDate ?? '',
+          e.workLocation ?? '',
+          e.experienceYears,
+        ]
+          .map(escape)
+          .join(','),
+      );
+    }
+    return lines.join('\n');
+  }
+
+  async importCsv(actor: AuthenticatedUser, file: Express.Multer.File) {
+    if (!file) throw new BadRequestException('CSV file is required');
+    const content = file.buffer.toString('utf-8').trim();
+    const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      throw new BadRequestException('CSV file must include a header row and at least one data row');
+    }
+
+    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
+    const idx = (name: string) => headers.indexOf(name.toLowerCase());
+
+    const created: string[] = [];
+    const errors: { row: number; message: string }[] = [];
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+      const firstName = cols[idx('firstname')] || cols[idx('first_name')];
+      const lastName = cols[idx('lastname')] || cols[idx('last_name')];
+      const email = cols[idx('email')];
+
+      if (!firstName || !lastName || !email) {
+        errors.push({ row: i + 1, message: 'firstName, lastName, and email are required' });
+        continue;
+      }
+
+      try {
+        const res = await this.create(actor, {
+          firstName,
+          lastName,
+          email,
+          phone: cols[idx('phone')] || undefined,
+          workLocation: cols[idx('worklocation')] || cols[idx('work_location')] || undefined,
+          joiningDate: cols[idx('joiningdate')] || cols[idx('joining_date')] || undefined,
+        });
+        created.push(res.employee.email);
+      } catch (err) {
+        errors.push({ row: i + 1, message: (err as Error).message });
+      }
+    }
+
+    return { importedCount: created.length, failedCount: errors.length, errors };
+  }
+}
