@@ -41,21 +41,29 @@ jobs:
           key: ${{ secrets.VPS_KEY }}
           script: |
             set -e
-            cd ${{ secrets.DEPLOY_PATH }}
+            DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
+            APP_USER="${{ secrets.APP_USER }}"
 
-            export NVM_DIR="$HOME/.nvm"
-            [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+            cd "$DEPLOY_PATH"
+            mkdir -p uploads
+            rsync -av _temp/ ./
+            rm -rf _temp
+            chown -R "${APP_USER}:${APP_USER}" "$DEPLOY_PATH"
+
+            su - "$APP_USER" -s /bin/bash <<EOF
+            set -e
+            cd "$DEPLOY_PATH"
+
+            export NVM_DIR="\$HOME/.nvm"
+            [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"
 
             node -v
             npm -v
             pm2 -v
-
-            mkdir -p uploads
-            rsync -av _temp/ ./
-            rm -rf _temp
 
             npm ci --omit=dev
             npm run migrate:prod
             npm run seed:prod
 
             pm2 restart erp || pm2 start dist/main.js --name erp
+            EOF
