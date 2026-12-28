@@ -29,11 +29,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_KEY }}
-          source: |
-            dist
-            package.json
-            package-lock.json
-            .sequelizerc
+          source: "dist,package.json,package-lock.json,.sequelizerc"
           target: ${{ secrets.DEPLOY_PATH }}/_temp
           overwrite: true
 
