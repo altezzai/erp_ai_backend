@@ -1,6 +1,7 @@
 'use strict';
 
 const { v4: uuidv4 } = require('uuid');
+const { ensureRows } = require('../seed-helpers');
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
@@ -19,44 +20,49 @@ module.exports = {
     const kanbanBoardId = '88888888-8888-4888-8888-888888888881';
     const scrumBoardId = '88888888-8888-4888-8888-888888888882';
 
-    await queryInterface.bulkInsert('boards', [
-      {
-        id: kanbanBoardId,
-        organization_id: orgId,
-        project_id: projectId,
-        name: 'ALT Delivery Kanban',
-        description: 'Continuous flow Kanban board for Altezza ERP Core Platform',
-        board_type: 'kanban',
-        owner_user_id: adminUserId,
-        visibility: 'project',
-        allow_multiple_active_sprints: false,
-        filter_config: JSON.stringify({}),
-        card_config: JSON.stringify({ showStoryPoints: true, showDueDate: true, showLabels: true, showEpic: true }),
-        status: 'active',
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: scrumBoardId,
-        organization_id: orgId,
-        project_id: projectId,
-        name: 'ALT Scrum Board',
-        description: 'Two-week sprint execution board for Altezza Core Engineering',
-        board_type: 'scrum',
-        owner_user_id: adminUserId,
-        visibility: 'project',
-        allow_multiple_active_sprints: false,
-        filter_config: JSON.stringify({}),
-        card_config: JSON.stringify({ showStoryPoints: true, showDueDate: true, showLabels: true, showEpic: true }),
-        status: 'active',
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'boards',
+      [
+        {
+          id: kanbanBoardId,
+          organization_id: orgId,
+          project_id: projectId,
+          name: 'ALT Delivery Kanban',
+          description: 'Continuous flow Kanban board for Altezza ERP Core Platform',
+          board_type: 'kanban',
+          owner_user_id: adminUserId,
+          visibility: 'project',
+          allow_multiple_active_sprints: false,
+          filter_config: JSON.stringify({}),
+          card_config: JSON.stringify({ showStoryPoints: true, showDueDate: true, showLabels: true, showEpic: true }),
+          status: 'active',
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: scrumBoardId,
+          organization_id: orgId,
+          project_id: projectId,
+          name: 'ALT Scrum Board',
+          description: 'Two-week sprint execution board for Altezza Core Engineering',
+          board_type: 'scrum',
+          owner_user_id: adminUserId,
+          visibility: 'project',
+          allow_multiple_active_sprints: false,
+          filter_config: JSON.stringify({}),
+          card_config: JSON.stringify({ showStoryPoints: true, showDueDate: true, showLabels: true, showEpic: true }),
+          status: 'active',
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['id'],
+    );
 
     const makeDefaultCols = (boardId) => [
       {
@@ -109,52 +115,64 @@ module.exports = {
       },
     ];
 
-    await queryInterface.bulkInsert('board_columns', [
-      ...makeDefaultCols(kanbanBoardId),
-      ...makeDefaultCols(scrumBoardId),
-    ]);
+    await ensureRows(
+      queryInterface,
+      'board_columns',
+      [...makeDefaultCols(kanbanBoardId), ...makeDefaultCols(scrumBoardId)],
+      ['board_id', 'name'],
+    );
 
     // Seed starter active Sprint on Scrum Board
     const sprintId = '99999999-9999-4999-8999-999999999991';
-    await queryInterface.bulkInsert('sprints', [
-      {
-        id: sprintId,
-        organization_id: orgId,
-        project_id: projectId,
-        board_id: scrumBoardId,
-        name: 'Sprint 1 – Core Agile Engine',
-        goal: 'Deliver Kanban drag-and-drop, sprint planning, and worklog tracking.',
-        start_date: '2026-03-01',
-        end_date: '2026-03-14',
-        status: 'active',
-        committed_points: 13,
-        completed_points: 5,
-        started_at: now,
-        started_by: adminUserId,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'sprints',
+      [
+        {
+          id: sprintId,
+          organization_id: orgId,
+          project_id: projectId,
+          board_id: scrumBoardId,
+          name: 'Sprint 1 – Core Agile Engine',
+          goal: 'Deliver Kanban drag-and-drop, sprint planning, and worklog tracking.',
+          start_date: '2026-03-01',
+          end_date: '2026-03-14',
+          status: 'active',
+          committed_points: 13,
+          completed_points: 5,
+          started_at: now,
+          started_by: adminUserId,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['id'],
+    );
 
     // Seed default Agile Workflow
     const workflowId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
-    await queryInterface.bulkInsert('workflows', [
-      {
-        id: workflowId,
-        organization_id: orgId,
-        name: 'Standard Agile Workflow',
-        description: 'To Do -> In Progress -> In Review -> Completed (with Blocked & Reopened support)',
-        version: 1,
-        status: 'active',
-        is_default: true,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'workflows',
+      [
+        {
+          id: workflowId,
+          organization_id: orgId,
+          name: 'Standard Agile Workflow',
+          description: 'To Do -> In Progress -> In Review -> Completed (with Blocked & Reopened support)',
+          version: 1,
+          status: 'active',
+          is_default: true,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['id'],
+    );
 
     const pairs = [
       ['Start Work', 'todo', 'in_progress'],
@@ -186,7 +204,11 @@ module.exports = {
       }));
 
     if (transitions.length > 0) {
-      await queryInterface.bulkInsert('workflow_transitions', transitions);
+      await ensureRows(queryInterface, 'workflow_transitions', transitions, [
+        'workflow_id',
+        'from_status_id',
+        'to_status_id',
+      ]);
     }
   },
 

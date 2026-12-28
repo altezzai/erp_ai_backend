@@ -1,6 +1,7 @@
 'use strict';
 
 const { v4: uuidv4 } = require('uuid');
+const { ensureRows } = require('../seed-helpers');
 
 const LEVEL2_PERMISSIONS = [
   { module: 'projects', action: 'create', key: 'project.create', description: 'Create new projects' },
@@ -61,13 +62,17 @@ module.exports = {
     const devEmpId = '33333333-3333-4333-8333-333333333333';
 
     // 1. Seed Level 2 permissions
-    const permRows = LEVEL2_PERMISSIONS.map((p) => ({
-      id: uuidv4(),
-      ...p,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('permissions', permRows);
+    const permRows = await ensureRows(
+      queryInterface,
+      'permissions',
+      LEVEL2_PERMISSIONS.map((p) => ({
+        id: uuidv4(),
+        ...p,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['key'],
+    );
 
     // Map Level 2 permissions to existing Level 1 roles
     const [roles] = await queryInterface.sequelize.query(
@@ -119,42 +124,54 @@ module.exports = {
     ]);
     grantKeys('viewer', ['project.view', 'task.view']);
     if (rpRows.length > 0) {
-      await queryInterface.bulkInsert('role_permissions', rpRows);
+      await ensureRows(queryInterface, 'role_permissions', rpRows, ['role_id', 'permission_id']);
     }
 
     // 2. Seed default project categories
-    const categories = DEFAULT_CATEGORIES.map((c) => ({
-      id: uuidv4(),
-      organization_id: orgId,
-      ...c,
-      status: 'active',
-      created_by: adminUserId,
-      updated_by: adminUserId,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('project_categories', categories);
+    const categories = await ensureRows(
+      queryInterface,
+      'project_categories',
+      DEFAULT_CATEGORIES.map((c) => ({
+        id: uuidv4(),
+        organization_id: orgId,
+        ...c,
+        status: 'active',
+        created_by: adminUserId,
+        updated_by: adminUserId,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['organization_id', 'code'],
+    );
 
     // 3. Seed default task types
-    const taskTypes = DEFAULT_TASK_TYPES.map((t) => ({
-      id: uuidv4(),
-      organization_id: orgId,
-      ...t,
-      is_system: true,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('task_types', taskTypes);
+    const taskTypes = await ensureRows(
+      queryInterface,
+      'task_types',
+      DEFAULT_TASK_TYPES.map((t) => ({
+        id: uuidv4(),
+        organization_id: orgId,
+        ...t,
+        is_system: true,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['organization_id', 'slug'],
+    );
 
     // 4. Seed default task statuses
-    const taskStatuses = DEFAULT_TASK_STATUSES.map((s) => ({
-      id: uuidv4(),
-      organization_id: orgId,
-      ...s,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('task_statuses', taskStatuses);
+    const taskStatuses = await ensureRows(
+      queryInterface,
+      'task_statuses',
+      DEFAULT_TASK_STATUSES.map((s) => ({
+        id: uuidv4(),
+        organization_id: orgId,
+        ...s,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['organization_id', 'slug'],
+    );
 
     // 5. Seed default labels
     const labels = [
@@ -163,7 +180,7 @@ module.exports = {
       { id: uuidv4(), organization_id: orgId, name: 'Urgent', color: '#EF4444', created_by: adminUserId, created_at: now, updated_at: now },
       { id: uuidv4(), organization_id: orgId, name: 'UX', color: '#14B8A6', created_by: adminUserId, created_at: now, updated_at: now },
     ];
-    await queryInterface.bulkInsert('task_labels', labels);
+    await ensureRows(queryInterface, 'task_labels', labels, ['organization_id', 'name']);
 
     // 6. Seed starter project & tasks
     const projectId = '55555555-5555-4555-8555-555555555551';
@@ -174,154 +191,179 @@ module.exports = {
     const inProgressStatus = taskStatuses.find((s) => s.slug === 'in_progress');
     const completedStatus = taskStatuses.find((s) => s.slug === 'completed');
 
-    await queryInterface.bulkInsert('projects', [
-      {
-        id: projectId,
-        organization_id: orgId,
-        name: 'Altezza ERP Core Platform',
-        project_key: 'ALT',
-        description: 'Core enterprise resource planning platform covering organization management, tasks, and workflows.',
-        category_id: categories[0].id,
-        project_type: 'Software Development',
-        priority: 'high',
-        status: 'in_progress',
-        start_date: '2026-01-15',
-        end_date: '2026-06-30',
-        project_manager_id: adminEmpId,
-        project_lead_id: devEmpId,
-        visibility: 'organization',
-        goals: 'Launch Level 2 project & task management with seamless employee collaboration.',
-        next_task_sequence: 103,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [project] = await ensureRows(
+      queryInterface,
+      'projects',
+      [
+        {
+          id: projectId,
+          organization_id: orgId,
+          name: 'Altezza ERP Core Platform',
+          project_key: 'ALT',
+          description: 'Core enterprise resource planning platform covering organization management, tasks, and workflows.',
+          category_id: categories[0].id,
+          project_type: 'Software Development',
+          priority: 'high',
+          status: 'in_progress',
+          start_date: '2026-01-15',
+          end_date: '2026-06-30',
+          project_manager_id: adminEmpId,
+          project_lead_id: devEmpId,
+          visibility: 'organization',
+          goals: 'Launch Level 2 project & task management with seamless employee collaboration.',
+          next_task_sequence: 103,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'project_key'],
+    );
 
-    await queryInterface.bulkInsert('project_members', [
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        project_id: projectId,
-        employee_id: adminEmpId,
-        project_role: 'project_manager',
-        joined_at: now,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        project_id: projectId,
-        employee_id: devEmpId,
-        project_role: 'project_lead',
-        joined_at: now,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'project_members',
+      [
+        {
+          id: uuidv4(),
+          organization_id: orgId,
+          project_id: project.id,
+          employee_id: adminEmpId,
+          project_role: 'project_manager',
+          joined_at: now,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: uuidv4(),
+          organization_id: orgId,
+          project_id: project.id,
+          employee_id: devEmpId,
+          project_role: 'project_lead',
+          joined_at: now,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['project_id', 'employee_id'],
+    );
 
-    await queryInterface.bulkInsert('project_milestones', [
-      {
-        id: milestoneId,
-        organization_id: orgId,
-        project_id: projectId,
-        name: 'Level 2 Beta Release',
-        description: 'Complete core project management, task tracking, and employee My Work portal.',
-        start_date: '2026-02-01',
-        due_date: '2026-04-30',
-        status: 'in_progress',
-        owner_employee_id: adminEmpId,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [milestone] = await ensureRows(
+      queryInterface,
+      'project_milestones',
+      [
+        {
+          id: milestoneId,
+          organization_id: orgId,
+          project_id: project.id,
+          name: 'Level 2 Beta Release',
+          description: 'Complete core project management, task tracking, and employee My Work portal.',
+          start_date: '2026-02-01',
+          due_date: '2026-04-30',
+          status: 'in_progress',
+          owner_employee_id: adminEmpId,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['id'],
+    );
 
     const task1Id = '77777777-7777-4777-8777-777777777771';
     const task2Id = '77777777-7777-4777-8777-777777777772';
     const task3Id = '77777777-7777-4777-8777-777777777773';
 
-    await queryInterface.bulkInsert('tasks', [
-      {
-        id: task1Id,
-        organization_id: orgId,
-        project_id: projectId,
-        task_number: 101,
-        task_key: 'ALT-101',
-        title: 'Design project overview & milestone dashboard',
-        description: 'Create responsive project overview cards, progress bar, and milestone timeline.',
-        task_type_id: featureType.id,
-        status_id: completedStatus.id,
-        priority: 'high',
-        reporter_employee_id: adminEmpId,
-        primary_assignee_id: devEmpId,
-        milestone_id: milestoneId,
-        start_date: '2026-02-01',
-        due_date: '2026-02-20',
-        estimated_hours: 16,
-        completed_at: now,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: task2Id,
-        organization_id: orgId,
-        project_id: projectId,
-        task_number: 102,
-        task_key: 'ALT-102',
-        title: 'Implement concurrency-safe task numbering engine',
-        description: 'Ensure row-locked transactional task_number generation per project key.',
-        task_type_id: taskType.id,
-        status_id: inProgressStatus.id,
-        priority: 'highest',
-        reporter_employee_id: adminEmpId,
-        primary_assignee_id: devEmpId,
-        milestone_id: milestoneId,
-        start_date: '2026-02-15',
-        due_date: '2026-03-10',
-        estimated_hours: 12,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: task3Id,
-        organization_id: orgId,
-        project_id: projectId,
-        task_number: 103,
-        task_key: 'ALT-103',
-        title: 'Prepare Level 3 Kanban board extension hooks',
-        description: 'Ensure task statuses and ordering fields support drag-and-drop boards in Level 3.',
-        task_type_id: taskType.id,
-        status_id: todoStatus.id,
-        priority: 'medium',
-        reporter_employee_id: adminEmpId,
-        primary_assignee_id: adminEmpId,
-        milestone_id: milestoneId,
-        due_date: '2026-04-15',
-        estimated_hours: 8,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [task1, task2, task3] = await ensureRows(
+      queryInterface,
+      'tasks',
+      [
+        {
+          id: task1Id,
+          organization_id: orgId,
+          project_id: project.id,
+          task_number: 101,
+          task_key: 'ALT-101',
+          title: 'Design project overview & milestone dashboard',
+          description: 'Create responsive project overview cards, progress bar, and milestone timeline.',
+          task_type_id: featureType.id,
+          status_id: completedStatus.id,
+          priority: 'high',
+          reporter_employee_id: adminEmpId,
+          primary_assignee_id: devEmpId,
+          milestone_id: milestone.id,
+          start_date: '2026-02-01',
+          due_date: '2026-02-20',
+          estimated_hours: 16,
+          completed_at: now,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: task2Id,
+          organization_id: orgId,
+          project_id: project.id,
+          task_number: 102,
+          task_key: 'ALT-102',
+          title: 'Implement concurrency-safe task numbering engine',
+          description: 'Ensure row-locked transactional task_number generation per project key.',
+          task_type_id: taskType.id,
+          status_id: inProgressStatus.id,
+          priority: 'highest',
+          reporter_employee_id: adminEmpId,
+          primary_assignee_id: devEmpId,
+          milestone_id: milestone.id,
+          start_date: '2026-02-15',
+          due_date: '2026-03-10',
+          estimated_hours: 12,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: task3Id,
+          organization_id: orgId,
+          project_id: project.id,
+          task_number: 103,
+          task_key: 'ALT-103',
+          title: 'Prepare Level 3 Kanban board extension hooks',
+          description: 'Ensure task statuses and ordering fields support drag-and-drop boards in Level 3.',
+          task_type_id: taskType.id,
+          status_id: todoStatus.id,
+          priority: 'medium',
+          reporter_employee_id: adminEmpId,
+          primary_assignee_id: adminEmpId,
+          milestone_id: milestone.id,
+          due_date: '2026-04-15',
+          estimated_hours: 8,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'task_key'],
+    );
 
-    await queryInterface.bulkInsert('task_assignees', [
-      { id: uuidv4(), organization_id: orgId, task_id: task1Id, employee_id: devEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
-      { id: uuidv4(), organization_id: orgId, task_id: task2Id, employee_id: devEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
-      { id: uuidv4(), organization_id: orgId, task_id: task3Id, employee_id: adminEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'task_assignees',
+      [
+        { id: uuidv4(), organization_id: orgId, task_id: task1.id, employee_id: devEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
+        { id: uuidv4(), organization_id: orgId, task_id: task2.id, employee_id: devEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
+        { id: uuidv4(), organization_id: orgId, task_id: task3.id, employee_id: adminEmpId, is_primary: true, assigned_by: adminUserId, created_at: now, updated_at: now },
+      ],
+      ['task_id', 'employee_id'],
+    );
   },
 
   async down(queryInterface) {

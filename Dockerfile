@@ -11,7 +11,6 @@ ENV NODE_ENV=production
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/src/database ./src/database
 COPY --from=builder /app/.sequelizerc ./.sequelizerc
 RUN mkdir -p uploads
 EXPOSE 3000

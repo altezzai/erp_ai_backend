@@ -1,6 +1,7 @@
 'use strict';
 
 const { v4: uuidv4 } = require('uuid');
+const { ensureRows } = require('../seed-helpers');
 
 const LEVEL5_PERMISSIONS = [
   { module: 'branches', action: 'view', key: 'branches.view', description: 'View organization branches and analytics' },
@@ -85,13 +86,17 @@ module.exports = {
     const orgId = '11111111-1111-4111-8111-111111111111';
     const adminUserId = '22222222-2222-4222-8222-222222222222';
 
-    const permRows = LEVEL5_PERMISSIONS.map((p) => ({
-      id: uuidv4(),
-      ...p,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('permissions', permRows);
+    const permRows = await ensureRows(
+      queryInterface,
+      'permissions',
+      LEVEL5_PERMISSIONS.map((p) => ({
+        id: uuidv4(),
+        ...p,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['key'],
+    );
 
     const [roles] = await queryInterface.sequelize.query(
       `SELECT id, slug FROM roles WHERE organization_id = '${orgId}'`,
@@ -130,66 +135,81 @@ module.exports = {
     grant('client', ['client_portal.access']);
 
     if (rpRows.length > 0) {
-      await queryInterface.bulkInsert('role_permissions', rpRows);
+      await ensureRows(queryInterface, 'role_permissions', rpRows, ['role_id', 'permission_id']);
     }
 
     // Seed SaaS subscription plans & bind seeded org to Enterprise
-    const planRows = DEFAULT_PLANS.map((p) => ({
-      id: uuidv4(),
-      code: p.code,
-      name: p.name,
-      monthly_price: p.monthly_price,
-      yearly_price: p.yearly_price,
-      limits: JSON.stringify(p.limits),
-      features: JSON.stringify(p.features),
-      is_active: true,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('subscription_plans', planRows);
+    const planRows = await ensureRows(
+      queryInterface,
+      'subscription_plans',
+      DEFAULT_PLANS.map((p) => ({
+        id: uuidv4(),
+        code: p.code,
+        name: p.name,
+        monthly_price: p.monthly_price,
+        yearly_price: p.yearly_price,
+        limits: JSON.stringify(p.limits),
+        features: JSON.stringify(p.features),
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['code'],
+    );
 
     const enterprisePlan = planRows.find((p) => p.code === 'enterprise');
     if (enterprisePlan) {
-      await queryInterface.bulkInsert('organization_subscriptions', [
+      await ensureRows(
+        queryInterface,
+        'organization_subscriptions',
+        [
+          {
+            id: uuidv4(),
+            organization_id: orgId,
+            plan_id: enterprisePlan.id,
+            status: 'active',
+            billing_cycle: 'yearly',
+            current_period_start: '2026-01-01',
+            current_period_end: '2026-12-31',
+            created_by: adminUserId,
+            updated_by: adminUserId,
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+        ['organization_id', 'plan_id'],
+      );
+    }
+
+    // Seed HQ Branch
+    await ensureRows(
+      queryInterface,
+      'branches',
+      [
         {
           id: uuidv4(),
           organization_id: orgId,
-          plan_id: enterprisePlan.id,
+          name: 'Headquarters',
+          code: 'HQ',
+          city: 'San Francisco',
+          country: 'USA',
+          timezone: 'America/Los_Angeles',
+          working_hours: JSON.stringify({ start: '09:00', end: '18:00' }),
+          holiday_calendar: JSON.stringify([]),
+          settings: JSON.stringify({ isHeadquarters: true }),
           status: 'active',
-          billing_cycle: 'yearly',
-          current_period_start: '2026-01-01',
-          current_period_end: '2026-12-31',
           created_by: adminUserId,
           updated_by: adminUserId,
           created_at: now,
           updated_at: now,
         },
-      ]);
-    }
-
-    // Seed HQ Branch
-    await queryInterface.bulkInsert('branches', [
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        name: 'Headquarters',
-        code: 'HQ',
-        city: 'San Francisco',
-        country: 'USA',
-        timezone: 'America/Los_Angeles',
-        working_hours: JSON.stringify({ start: '09:00', end: '18:00' }),
-        holiday_calendar: JSON.stringify([]),
-        settings: JSON.stringify({ isHeadquarters: true }),
-        status: 'active',
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+      ],
+      ['organization_id', 'code'],
+    );
 
     // Seed default expense categories
-    await queryInterface.bulkInsert(
+    await ensureRows(
+      queryInterface,
       'expense_categories',
       DEFAULT_EXPENSE_CATEGORIES.map((c) => ({
         id: uuidv4(),
@@ -202,24 +222,30 @@ module.exports = {
         created_at: now,
         updated_at: now,
       })),
+      ['organization_id', 'code'],
     );
 
     // Seed default AI provider config (deterministic local mode by default)
-    await queryInterface.bulkInsert('ai_provider_configs', [
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        provider: 'deterministic_local',
-        model_name: 'erp-deterministic-v1',
-        allow_external_documents: false,
-        monthly_token_limit: 1000000,
-        is_active: true,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'ai_provider_configs',
+      [
+        {
+          id: uuidv4(),
+          organization_id: orgId,
+          provider: 'deterministic_local',
+          model_name: 'erp-deterministic-v1',
+          allow_external_documents: false,
+          monthly_token_limit: 1000000,
+          is_active: true,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'provider'],
+    );
   },
 
   async down(queryInterface) {

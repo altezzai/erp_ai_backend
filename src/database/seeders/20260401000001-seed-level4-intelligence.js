@@ -1,6 +1,7 @@
 'use strict';
 
 const { v4: uuidv4 } = require('uuid');
+const { ensureRows } = require('../seed-helpers');
 
 const LEVEL4_PERMISSIONS = [
   { module: 'intelligence', action: 'view', key: 'employee.intelligence.view', description: 'View employee intelligence profiles' },
@@ -47,13 +48,17 @@ module.exports = {
     const orgId = '11111111-1111-4111-8111-111111111111';
     const adminUserId = '22222222-2222-4222-8222-222222222222';
 
-    const permRows = LEVEL4_PERMISSIONS.map((p) => ({
-      id: uuidv4(),
-      ...p,
-      created_at: now,
-      updated_at: now,
-    }));
-    await queryInterface.bulkInsert('permissions', permRows);
+    const permRows = await ensureRows(
+      queryInterface,
+      'permissions',
+      LEVEL4_PERMISSIONS.map((p) => ({
+        id: uuidv4(),
+        ...p,
+        created_at: now,
+        updated_at: now,
+      })),
+      ['key'],
+    );
 
     const [roles] = await queryInterface.sequelize.query(
       `SELECT id, slug FROM roles WHERE organization_id = '${orgId}'`,
@@ -105,10 +110,11 @@ module.exports = {
     grant('employee', ['leave.apply', 'reports.submit', 'attendance.view']);
 
     if (rpRows.length > 0) {
-      await queryInterface.bulkInsert('role_permissions', rpRows);
+      await ensureRows(queryInterface, 'role_permissions', rpRows, ['role_id', 'permission_id']);
     }
 
-    await queryInterface.bulkInsert(
+    await ensureRows(
+      queryInterface,
       'leave_types',
       DEFAULT_LEAVE_TYPES.map((lt) => ({
         id: uuidv4(),
@@ -117,9 +123,11 @@ module.exports = {
         created_at: now,
         updated_at: now,
       })),
+      ['organization_id', 'code'],
     );
 
-    await queryInterface.bulkInsert(
+    await ensureRows(
+      queryInterface,
       'skills',
       DEFAULT_SKILLS.map((s) => ({
         id: uuidv4(),
@@ -128,44 +136,50 @@ module.exports = {
         created_at: now,
         updated_at: now,
       })),
+      ['organization_id', 'name'],
     );
 
     // Seed starter automation rules
-    await queryInterface.bulkInsert('automation_rules', [
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        name: 'Overdue Task Escalation',
-        description: 'When a task becomes overdue and is still open, notify assignee and create an alert.',
-        trigger_event: 'task.overdue',
-        conditions: JSON.stringify([{ field: 'statusCategory', operator: 'neq', value: 'done' }]),
-        actions: JSON.stringify([
-          { type: 'create_alert', severity: 'high', category: 'project' },
-          { type: 'notify_assignee' },
-        ]),
-        is_enabled: true,
-        execution_count: 0,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: uuidv4(),
-        organization_id: orgId,
-        name: 'Employee Overload Warning',
-        description: 'Create a management workload alert when active workload exceeds configured threshold.',
-        trigger_event: 'workload.threshold_reached',
-        conditions: JSON.stringify([{ field: 'activeTasks', operator: 'gte', value: 8 }]),
-        actions: JSON.stringify([{ type: 'create_alert', severity: 'high', category: 'employee' }]),
-        is_enabled: true,
-        execution_count: 0,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'automation_rules',
+      [
+        {
+          id: uuidv4(),
+          organization_id: orgId,
+          name: 'Overdue Task Escalation',
+          description: 'When a task becomes overdue and is still open, notify assignee and create an alert.',
+          trigger_event: 'task.overdue',
+          conditions: JSON.stringify([{ field: 'statusCategory', operator: 'neq', value: 'done' }]),
+          actions: JSON.stringify([
+            { type: 'create_alert', severity: 'high', category: 'project' },
+            { type: 'notify_assignee' },
+          ]),
+          is_enabled: true,
+          execution_count: 0,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: uuidv4(),
+          organization_id: orgId,
+          name: 'Employee Overload Warning',
+          description: 'Create a management workload alert when active workload exceeds configured threshold.',
+          trigger_event: 'workload.threshold_reached',
+          conditions: JSON.stringify([{ field: 'activeTasks', operator: 'gte', value: 8 }]),
+          actions: JSON.stringify([{ type: 'create_alert', severity: 'high', category: 'employee' }]),
+          is_enabled: true,
+          execution_count: 0,
+          created_by: adminUserId,
+          updated_by: adminUserId,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'name'],
+    );
   },
 
   async down(queryInterface) {

@@ -2,6 +2,7 @@
 
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
+const { ensureRows } = require('../seed-helpers');
 
 const PERMISSION_MODULES = {
   organization: ['view', 'edit', 'manage'],
@@ -61,42 +62,48 @@ module.exports = {
     const empUserId = '22222222-2222-4222-8222-222222222224';
 
     // 1. Seed default organization
-    await queryInterface.bulkInsert('organizations', [
-      {
-        id: orgId,
-        name: 'Altezza Workspace',
-        code: 'ALTZ',
-        email: 'hello@altezza.example.com',
-        phone: '+1-555-0100',
-        website: 'https://altezza.example.com',
-        address: '100 Innovation Way, Suite 400',
-        city: 'San Francisco',
-        state: 'CA',
-        country: 'United States',
-        postal_code: '94105',
-        timezone: 'America/Los_Angeles',
-        currency: 'USD',
-        financial_year_start_month: 1,
-        financial_year_label: 'Jan - Dec',
-        working_days: JSON.stringify(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']),
-        working_hours: JSON.stringify({ start: '09:00', end: '18:00' }),
-        holiday_calendar: JSON.stringify([
-          { date: '2026-01-01', name: "New Year's Day" },
-          { date: '2026-07-04', name: 'Independence Day' },
-          { date: '2026-12-25', name: 'Christmas Day' },
-        ]),
-        settings: JSON.stringify({ allowMultiTeamMembership: true, enforceStrongPasswords: true }),
-        status: 'active',
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [org] = await ensureRows(
+      queryInterface,
+      'organizations',
+      [
+        {
+          id: orgId,
+          name: 'Altezza Workspace',
+          code: 'ALTZ',
+          email: 'hello@altezza.example.com',
+          phone: '+1-555-0100',
+          website: 'https://altezza.example.com',
+          address: '100 Innovation Way, Suite 400',
+          city: 'San Francisco',
+          state: 'CA',
+          country: 'United States',
+          postal_code: '94105',
+          timezone: 'America/Los_Angeles',
+          currency: 'USD',
+          financial_year_start_month: 1,
+          financial_year_label: 'Jan - Dec',
+          working_days: JSON.stringify(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']),
+          working_hours: JSON.stringify({ start: '09:00', end: '18:00' }),
+          holiday_calendar: JSON.stringify([
+            { date: '2026-01-01', name: "New Year's Day" },
+            { date: '2026-07-04', name: 'Independence Day' },
+            { date: '2026-12-25', name: 'Christmas Day' },
+          ]),
+          settings: JSON.stringify({ allowMultiTeamMembership: true, enforceStrongPasswords: true }),
+          status: 'active',
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['code'],
+    );
+    const resolvedOrgId = org.id;
 
     // 2. Seed permissions
-    const permissions = [];
+    const permissionRows = [];
     for (const [moduleName, actions] of Object.entries(PERMISSION_MODULES)) {
       for (const action of actions) {
-        permissions.push({
+        permissionRows.push({
           id: uuidv4(),
           module: moduleName,
           action,
@@ -107,12 +114,12 @@ module.exports = {
         });
       }
     }
-    await queryInterface.bulkInsert('permissions', permissions);
+    const permissions = await ensureRows(queryInterface, 'permissions', permissionRows, ['key']);
 
     // 3. Seed roles
-    const roles = DEFAULT_ROLES.map((r) => ({
+    const roleRows = DEFAULT_ROLES.map((r) => ({
       id: uuidv4(),
-      organization_id: orgId,
+      organization_id: resolvedOrgId,
       name: r.name,
       slug: r.slug,
       description: r.description,
@@ -122,12 +129,13 @@ module.exports = {
       created_at: now,
       updated_at: now,
     }));
-    await queryInterface.bulkInsert('roles', roles);
+    const roles = await ensureRows(queryInterface, 'roles', roleRows, ['organization_id', 'slug']);
 
     const roleBySlug = Object.fromEntries(roles.map((r) => [r.slug, r]));
     const rolePermissions = [];
     const grant = (slug, predicate) => {
       const role = roleBySlug[slug];
+      if (!role) return;
       permissions.filter(predicate).forEach((p) => {
         rolePermissions.push({
           id: uuidv4(),
@@ -163,86 +171,96 @@ module.exports = {
     grant('employee', (p) => p.module === 'dashboard' || (['employees', 'departments', 'teams'].includes(p.module) && p.action === 'view'));
     grant('viewer', (p) => p.action === 'view');
 
-    await queryInterface.bulkInsert('role_permissions', rolePermissions);
+    await ensureRows(queryInterface, 'role_permissions', rolePermissions, ['role_id', 'permission_id']);
 
     // 4. Seed initial users (admin, HR, employee) - default password from env or dev-only default
     const defaultPassword = process.env.SEED_DEFAULT_PASSWORD || 'Admin@12345';
     const passwordHash = await bcrypt.hash(defaultPassword, 10);
 
-    await queryInterface.bulkInsert('users', [
-      {
-        id: adminUserId,
-        organization_id: orgId,
-        email: 'admin@altezza.example.com',
-        password_hash: passwordHash,
-        first_name: 'Maya',
-        last_name: 'Patel',
-        status: 'active',
-        is_email_verified: true,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: hrUserId,
-        organization_id: orgId,
-        email: 'hr@altezza.example.com',
-        password_hash: passwordHash,
-        first_name: 'Liam',
-        last_name: 'Chen',
-        status: 'active',
-        is_email_verified: true,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: empUserId,
-        organization_id: orgId,
-        email: 'alex@altezza.example.com',
-        password_hash: passwordHash,
-        first_name: 'Alex',
-        last_name: 'Rivera',
-        status: 'active',
-        is_email_verified: true,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [adminUser, hrUser, empUser] = await ensureRows(
+      queryInterface,
+      'users',
+      [
+        {
+          id: adminUserId,
+          organization_id: resolvedOrgId,
+          email: 'admin@altezza.example.com',
+          password_hash: passwordHash,
+          first_name: 'Maya',
+          last_name: 'Patel',
+          status: 'active',
+          is_email_verified: true,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: hrUserId,
+          organization_id: resolvedOrgId,
+          email: 'hr@altezza.example.com',
+          password_hash: passwordHash,
+          first_name: 'Liam',
+          last_name: 'Chen',
+          status: 'active',
+          is_email_verified: true,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: empUserId,
+          organization_id: resolvedOrgId,
+          email: 'alex@altezza.example.com',
+          password_hash: passwordHash,
+          first_name: 'Alex',
+          last_name: 'Rivera',
+          status: 'active',
+          is_email_verified: true,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['email'],
+    );
 
-    await queryInterface.bulkInsert('user_roles', [
-      { id: uuidv4(), organization_id: orgId, user_id: adminUserId, role_id: roleBySlug.super_admin.id, created_at: now, updated_at: now },
-      { id: uuidv4(), organization_id: orgId, user_id: hrUserId, role_id: roleBySlug.hr_admin.id, created_at: now, updated_at: now },
-      { id: uuidv4(), organization_id: orgId, user_id: empUserId, role_id: roleBySlug.employee.id, created_at: now, updated_at: now },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'user_roles',
+      [
+        { id: uuidv4(), organization_id: resolvedOrgId, user_id: adminUser.id, role_id: roleBySlug.super_admin.id, created_at: now, updated_at: now },
+        { id: uuidv4(), organization_id: resolvedOrgId, user_id: hrUser.id, role_id: roleBySlug.hr_admin.id, created_at: now, updated_at: now },
+        { id: uuidv4(), organization_id: resolvedOrgId, user_id: empUser.id, role_id: roleBySlug.employee.id, created_at: now, updated_at: now },
+      ],
+      ['user_id', 'role_id'],
+    );
 
     // 5. Seed optional default departments
-    const departments = OPTIONAL_DEFAULT_DEPARTMENTS.map((d) => ({
+    const departmentRows = OPTIONAL_DEFAULT_DEPARTMENTS.map((d) => ({
       id: uuidv4(),
-      organization_id: orgId,
+      organization_id: resolvedOrgId,
       name: d.name,
       code: d.code,
       description: d.description,
       status: 'active',
-      created_by: adminUserId,
-      updated_by: adminUserId,
+      created_by: adminUser.id,
+      updated_by: adminUser.id,
       created_at: now,
       updated_at: now,
     }));
-    await queryInterface.bulkInsert('departments', departments);
+    const departments = await ensureRows(queryInterface, 'departments', departmentRows, ['organization_id', 'code']);
 
     // 6. Seed designations
-    const designations = DEFAULT_DESIGNATIONS.map((d) => ({
+    const designationRows = DEFAULT_DESIGNATIONS.map((d) => ({
       id: uuidv4(),
-      organization_id: orgId,
+      organization_id: resolvedOrgId,
       name: d.name,
       code: d.code,
       level: d.level,
       status: 'active',
-      created_by: adminUserId,
-      updated_by: adminUserId,
+      created_by: adminUser.id,
+      updated_by: adminUser.id,
       created_at: now,
       updated_at: now,
     }));
-    await queryInterface.bulkInsert('designations', designations);
+    const designations = await ensureRows(queryInterface, 'designations', designationRows, ['organization_id', 'code']);
 
     const engDept = departments.find((d) => d.code === 'ENG');
     const hrDept = departments.find((d) => d.code === 'HR');
@@ -255,100 +273,115 @@ module.exports = {
     const hrEmpId = '33333333-3333-4333-8333-333333333332';
     const devEmpId = '33333333-3333-4333-8333-333333333333';
 
-    await queryInterface.bulkInsert('employees', [
-      {
-        id: adminEmpId,
-        organization_id: orgId,
-        employee_code: 'EMP-0001',
-        user_id: adminUserId,
-        first_name: 'Maya',
-        last_name: 'Patel',
-        email: 'admin@altezza.example.com',
-        phone: '+1-555-0101',
-        designation_id: vpeDes.id,
-        department_id: engDept.id,
-        joining_date: '2024-01-15',
-        employment_type: 'full_time',
-        employment_status: 'active',
-        work_location: 'San Francisco HQ',
-        skills: JSON.stringify(['Architecture', 'Leadership', 'NestJS', 'React']),
-        experience_years: 11,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: hrEmpId,
-        organization_id: orgId,
-        employee_code: 'EMP-0002',
-        user_id: hrUserId,
-        first_name: 'Liam',
-        last_name: 'Chen',
-        email: 'hr@altezza.example.com',
-        phone: '+1-555-0102',
-        designation_id: hrmDes.id,
-        department_id: hrDept.id,
-        reporting_manager_id: adminEmpId,
-        joining_date: '2024-03-01',
-        employment_type: 'full_time',
-        employment_status: 'active',
-        work_location: 'San Francisco HQ',
-        skills: JSON.stringify(['People Operations', 'Recruiting', 'HRIS']),
-        experience_years: 7,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: devEmpId,
-        organization_id: orgId,
-        employee_code: 'EMP-0003',
-        user_id: empUserId,
-        first_name: 'Alex',
-        last_name: 'Rivera',
-        email: 'alex@altezza.example.com',
-        phone: '+1-555-0103',
-        designation_id: sseDes.id,
-        department_id: engDept.id,
-        reporting_manager_id: adminEmpId,
-        joining_date: '2025-02-10',
-        employment_type: 'full_time',
-        employment_status: 'active',
-        work_location: 'Remote (US)',
-        skills: JSON.stringify(['TypeScript', 'React', 'Node.js', 'MySQL']),
-        experience_years: 5,
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [adminEmp, , devEmp] = await ensureRows(
+      queryInterface,
+      'employees',
+      [
+        {
+          id: adminEmpId,
+          organization_id: resolvedOrgId,
+          employee_code: 'EMP-0001',
+          user_id: adminUser.id,
+          first_name: 'Maya',
+          last_name: 'Patel',
+          email: 'admin@altezza.example.com',
+          phone: '+1-555-0101',
+          designation_id: vpeDes.id,
+          department_id: engDept.id,
+          joining_date: '2024-01-15',
+          employment_type: 'full_time',
+          employment_status: 'active',
+          work_location: 'San Francisco HQ',
+          skills: JSON.stringify(['Architecture', 'Leadership', 'NestJS', 'React']),
+          experience_years: 11,
+          created_by: adminUser.id,
+          updated_by: adminUser.id,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: hrEmpId,
+          organization_id: resolvedOrgId,
+          employee_code: 'EMP-0002',
+          user_id: hrUser.id,
+          first_name: 'Liam',
+          last_name: 'Chen',
+          email: 'hr@altezza.example.com',
+          phone: '+1-555-0102',
+          designation_id: hrmDes.id,
+          department_id: hrDept.id,
+          reporting_manager_id: adminEmpId,
+          joining_date: '2024-03-01',
+          employment_type: 'full_time',
+          employment_status: 'active',
+          work_location: 'San Francisco HQ',
+          skills: JSON.stringify(['People Operations', 'Recruiting', 'HRIS']),
+          experience_years: 7,
+          created_by: adminUser.id,
+          updated_by: adminUser.id,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: devEmpId,
+          organization_id: resolvedOrgId,
+          employee_code: 'EMP-0003',
+          user_id: empUser.id,
+          first_name: 'Alex',
+          last_name: 'Rivera',
+          email: 'alex@altezza.example.com',
+          phone: '+1-555-0103',
+          designation_id: sseDes.id,
+          department_id: engDept.id,
+          reporting_manager_id: adminEmpId,
+          joining_date: '2025-02-10',
+          employment_type: 'full_time',
+          employment_status: 'active',
+          work_location: 'Remote (US)',
+          skills: JSON.stringify(['TypeScript', 'React', 'Node.js', 'MySQL']),
+          experience_years: 5,
+          created_by: adminUser.id,
+          updated_by: adminUser.id,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'employee_code'],
+    );
 
     // 8. Seed initial team
     const coreTeamId = '44444444-4444-4444-8444-444444444441';
-    await queryInterface.bulkInsert('teams', [
-      {
-        id: coreTeamId,
-        organization_id: orgId,
-        name: 'Core Platform',
-        code: 'CORE',
-        description: 'Builds foundational ERP platform services and UI architecture',
-        department_id: engDept.id,
-        leader_employee_id: adminEmpId,
-        status: 'active',
-        created_by: adminUserId,
-        updated_by: adminUserId,
-        created_at: now,
-        updated_at: now,
-      },
-    ]);
+    const [coreTeam] = await ensureRows(
+      queryInterface,
+      'teams',
+      [
+        {
+          id: coreTeamId,
+          organization_id: resolvedOrgId,
+          name: 'Core Platform',
+          code: 'CORE',
+          description: 'Builds foundational ERP platform services and UI architecture',
+          department_id: engDept.id,
+          leader_employee_id: adminEmp.id,
+          status: 'active',
+          created_by: adminUser.id,
+          updated_by: adminUser.id,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      ['organization_id', 'code'],
+    );
 
-    await queryInterface.bulkInsert('team_members', [
-      { id: uuidv4(), organization_id: orgId, team_id: coreTeamId, employee_id: adminEmpId, role_in_team: 'leader', joined_at: now, created_by: adminUserId, created_at: now, updated_at: now },
-      { id: uuidv4(), organization_id: orgId, team_id: coreTeamId, employee_id: devEmpId, role_in_team: 'member', joined_at: now, created_by: adminUserId, created_at: now, updated_at: now },
-    ]);
+    await ensureRows(
+      queryInterface,
+      'team_members',
+      [
+        { id: uuidv4(), organization_id: resolvedOrgId, team_id: coreTeam.id, employee_id: adminEmp.id, role_in_team: 'leader', joined_at: now, created_by: adminUser.id, created_at: now, updated_at: now },
+        { id: uuidv4(), organization_id: resolvedOrgId, team_id: coreTeam.id, employee_id: devEmp.id, role_in_team: 'member', joined_at: now, created_by: adminUser.id, created_at: now, updated_at: now },
+      ],
+      ['team_id', 'employee_id'],
+    );
   },
 
   async down(queryInterface) {
