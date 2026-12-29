@@ -15,11 +15,21 @@ describe('AuthService', () => {
       ...(overrides.jwtService as Record<string, unknown>),
     };
     const configService = {
-      get: jest.fn((_k: string, def?: string) => def ?? 'test-secret'),
+      get: jest.fn((k: string, def?: string) => {
+        if (overrides.config && k in (overrides.config as Record<string, string>)) {
+          return (overrides.config as Record<string, string>)[k];
+        }
+        return def ?? 'test-secret';
+      }),
     };
     const sequelize = { transaction: jest.fn((cb) => cb({})) };
     const activityLogsService = { log: jest.fn() };
     const notificationsService = { create: jest.fn() };
+    const mailService = {
+      sendInvitationEmail: jest.fn().mockResolvedValue({ sent: true }),
+      sendPasswordResetEmail: jest.fn().mockResolvedValue({ sent: true }),
+      ...(overrides.mailService as Record<string, unknown>),
+    };
     const modelStub = () => ({
       findOne: jest.fn(),
       findByPk: jest.fn(),
@@ -35,14 +45,16 @@ describe('AuthService', () => {
       sequelize as never,
       activityLogsService as never,
       notificationsService as never,
+      mailService as never,
+      (overrides.organizationModel ?? modelStub()) as never,
+      (overrides.userModel ?? modelStub()) as never,
+      (overrides.roleModel ?? modelStub()) as never,
       modelStub() as never,
-      modelStub() as never,
-      modelStub() as never,
-      modelStub() as never,
+      (overrides.employeeModel ?? modelStub()) as never,
       (overrides.sessionModel ?? modelStub()) as never,
       (overrides.loginHistoryModel ?? modelStub()) as never,
-      modelStub() as never,
-      modelStub() as never,
+      (overrides.invitationModel ?? modelStub()) as never,
+      (overrides.passwordResetModel ?? modelStub()) as never,
     );
   };
 
@@ -97,6 +109,85 @@ describe('AuthService', () => {
     expect(sessionModel.update).toHaveBeenCalledWith(
       expect.objectContaining({ revokedAt: expect.any(Date) }),
       expect.objectContaining({ where: { tokenFamily: 'fam-1' } }),
+    );
+  });
+
+  it('sends invitation email using FRONTEND_URL and returns activationUrl + emailSent', async () => {
+    const mailService = {
+      sendInvitationEmail: jest.fn().mockResolvedValue({ sent: true }),
+    };
+    const organizationModel = {
+      findByPk: jest.fn().mockResolvedValue({ id: 'org1', name: 'Altezza Workspace' }),
+    };
+    const employeeModel = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'emp1',
+        firstName: 'Jane',
+        lastName: 'Doe',
+        userId: null,
+      }),
+    };
+    const roleModel = {
+      findOne: jest.fn().mockResolvedValue({ id: 'role-emp', slug: 'employee', isSuperAdmin: false }),
+    };
+    const invitationModel = {
+      create: jest.fn().mockResolvedValue({
+        id: 'inv1',
+        email: 'jane@example.com',
+        status: 'pending',
+        expiresAt: new Date(),
+      }),
+    };
+
+    const service = makeService({
+      config: { FRONTEND_URL: 'https://erp.example.com/' },
+      mailService,
+      organizationModel,
+      employeeModel,
+      roleModel,
+      invitationModel,
+    });
+
+    const result = await service.inviteUser(
+      { userId: 'u1', organizationId: 'org1', isSuperAdmin: true } as never,
+      { email: 'jane@example.com', employeeId: 'emp1' },
+    );
+
+    expect(result).toEqual(expect.objectContaining({ emailSent: true }));
+    expect(result.activationUrl).toMatch(/^https:\/\/erp\.example\.com\/activate-account\?token=/);
+    expect(mailService.sendInvitationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'jane@example.com',
+        employeeName: 'Jane Doe',
+        organizationName: 'Altezza Workspace',
+        activationUrl: result.activationUrl,
+        expiresInHours: 72,
+      }),
+    );
+  });
+
+  it('sends password reset email using FRONTEND_URL in forgotPassword', async () => {
+    const mailService = {
+      sendPasswordResetEmail: jest.fn().mockResolvedValue({ sent: true }),
+    };
+    const passwordResetModel = { create: jest.fn().mockResolvedValue({}) };
+    const service = makeService({
+      config: { FRONTEND_URL: 'https://erp.example.com', NODE_ENV: 'production' },
+      usersService: {
+        findByEmail: jest.fn().mockResolvedValue({ id: 'u1', email: 'jane@example.com' }),
+      },
+      mailService,
+      passwordResetModel,
+    });
+
+    const result = await service.forgotPassword({ email: 'jane@example.com' });
+
+    expect(result).toEqual(expect.objectContaining({ emailSent: true }));
+    expect(mailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'jane@example.com',
+        resetUrl: expect.stringMatching(/^https:\/\/erp\.example\.com\/reset-password\?token=/),
+      }),
     );
   });
 });

@@ -13,6 +13,7 @@ import { Sequelize } from 'sequelize-typescript';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
+import { Organization } from '../organizations/models/organization.model';
 import { User } from '../users/models/user.model';
 import { Role } from '../roles/models/role.model';
 import { UserRole } from '../roles/models/user-role.model';
@@ -24,6 +25,7 @@ import { PasswordReset } from './models/password-reset.model';
 import { UsersService } from '../users/users.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { MailService } from '../mail/mail.service';
 import {
   ActivateAccountDto,
   ChangePasswordDto,
@@ -50,6 +52,8 @@ export class AuthService {
     private readonly sequelize: Sequelize,
     private readonly activityLogsService: ActivityLogsService,
     private readonly notificationsService: NotificationsService,
+    private readonly mailService: MailService,
+    @InjectModel(Organization) private readonly organizationModel: typeof Organization,
     @InjectModel(User) private readonly userModel: typeof User,
     @InjectModel(Role) private readonly roleModel: typeof Role,
     @InjectModel(UserRole) private readonly userRoleModel: typeof UserRole,
@@ -66,6 +70,19 @@ export class AuthService {
 
   private getRefreshSecret(): string {
     return this.configService.get<string>('JWT_REFRESH_SECRET', 'dev_refresh_secret_change_me');
+  }
+
+  private getFrontendBaseUrl(): string {
+    const raw = this.configService.get<string>('FRONTEND_URL') ?? '';
+    const primary = raw
+      .split(',')
+      .map((u) => u.trim())
+      .find((u) => u.length > 0);
+    if (!primary) {
+      this.logger.warn('FRONTEND_URL is not configured in environment variables');
+      return '';
+    }
+    return primary.replace(/\/+$/, '');
   }
 
   private async issueTokens(user: User, meta: RequestMeta, existingFamily?: string) {
@@ -299,12 +316,19 @@ export class AuthService {
       expiresAt: new Date(Date.now() + 60 * 60 * 1000), // 1 hour
     } as PasswordReset);
 
+    const resetUrl = `${this.getFrontendBaseUrl()}/reset-password?token=${rawToken}`;
+    const mailResult = await this.mailService.sendPasswordResetEmail({
+      to: user.email,
+      resetUrl,
+    });
+
     const isDev = this.configService.get<string>('NODE_ENV') !== 'production';
-    this.logger.log(`Password reset requested for ${user.email}`);
+    this.logger.log(`Password reset requested for ${user.email} (emailSent=${mailResult.sent})`);
 
     return {
       message: 'If an account with that email exists, a password reset link has been generated.',
-      ...(isDev ? { devResetToken: rawToken } : {}),
+      emailSent: mailResult.sent,
+      ...(isDev ? { devResetToken: rawToken, resetUrl } : {}),
     };
   }
 
@@ -369,6 +393,7 @@ export class AuthService {
       throw new ConflictException('A user account with this email already exists');
     }
 
+    let employeeName: string | undefined;
     if (dto.employeeId) {
       const emp = await this.employeeModel.findOne({
         where: { id: dto.employeeId, organizationId: actor.organizationId },
@@ -379,6 +404,7 @@ export class AuthService {
       if (emp.userId) {
         throw new ConflictException('Employee already has a linked user account');
       }
+      employeeName = `${emp.firstName} ${emp.lastName}`.trim();
     }
 
     let roleId = dto.roleId ?? null;
@@ -420,13 +446,26 @@ export class AuthService {
       summary: `Invited ${email} to join the workspace`,
     });
 
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    const activationUrl = `${this.getFrontendBaseUrl()}/activate-account?token=${rawToken}`;
+    const organization = await this.organizationModel.findByPk(actor.organizationId, {
+      attributes: ['id', 'name'],
+    });
+    const mailResult = await this.mailService.sendInvitationEmail({
+      to: email,
+      employeeName,
+      organizationName: organization?.name,
+      activationUrl,
+      expiresInHours: 72,
+    });
+
     return {
       id: invitation.id,
       email: invitation.email,
       status: invitation.status,
       expiresAt: invitation.expiresAt,
-      activationUrl: `${frontendUrl}/activate-account?token=${rawToken}`,
+      activationUrl,
+      emailSent: mailResult.sent,
+      ...(mailResult.error ? { emailError: mailResult.error } : {}),
       token: rawToken,
     };
   }

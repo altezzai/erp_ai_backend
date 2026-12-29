@@ -4,6 +4,7 @@ import { PassportModule } from '@nestjs/passport';
 import { SequelizeModule } from '@nestjs/sequelize';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { User } from '../users/models/user.model';
+import { Organization } from '../organizations/models/organization.model';
 import { Role } from '../roles/models/role.model';
 import { UserRole } from '../roles/models/user-role.model';
 import { Employee } from '../employees/models/employee.model';
@@ -12,6 +13,7 @@ import { LoginHistory } from './models/login-history.model';
 import { UserInvitation } from './models/user-invitation.model';
 import { PasswordReset } from './models/password-reset.model';
 import { UsersModule } from '../users/users.module';
+import { MailModule } from '../mail/mail.module';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -19,6 +21,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 @Module({
   imports: [
     UsersModule,
+    MailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -31,6 +34,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
       }),
     }),
     SequelizeModule.forFeature([
+      Organization,
       User,
       Role,
       UserRole,

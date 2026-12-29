@@ -197,7 +197,16 @@ export class EmployeesService {
     }
 
     const fullEmployee = await this.findOne(actor.organizationId, emp.id);
-    return { employee: fullEmployee, invitation };
+    return {
+      employee: fullEmployee,
+      invitation,
+      ...(invitation
+        ? {
+            activationUrl: invitation.activationUrl,
+            emailSent: invitation.emailSent,
+          }
+        : {}),
+    };
   }
 
   async update(actor: AuthenticatedUser, id: string, dto: UpdateEmployeeDto) {

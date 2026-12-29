@@ -99,6 +99,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { ActivityLogsModule } from './modules/activity-logs/activity-logs.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { MailModule } from './modules/mail/mail.module';
 import { SettingsModule } from './modules/settings/settings.module';
 // Level 2 Modules
 import { ProjectActivityModule } from './modules/project-activity/project-activity.module';
@@ -324,6 +325,7 @@ export const ALL_MODELS = [
     CommonModule,
     ActivityLogsModule,
     NotificationsModule,
+    MailModule,
     UploadsModule,
     AuthModule,
     UsersModule,
