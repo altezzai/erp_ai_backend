@@ -63,6 +63,13 @@ export class TasksController {
     return this.tasksService.bulkUpdate(user, dto);
   }
 
+  @Get('tasks/trash')
+  @RequirePermissions('task.delete')
+  @ApiOperation({ summary: 'List soft-deleted tasks in Trash' })
+  findTrash(@CurrentUser() user: AuthenticatedUser) {
+    return this.tasksService.findTrash(user);
+  }
+
   @Get('tasks/:id')
   @RequirePermissions('task.view')
   @ApiOperation({ summary: 'Get complete task details including subtasks, checklists, and links' })
@@ -86,6 +93,20 @@ export class TasksController {
   @ApiOperation({ summary: 'Soft delete a task' })
   remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.tasksService.remove(user, id);
+  }
+
+  @Post('tasks/:id/restore')
+  @RequirePermissions('task.delete')
+  @ApiOperation({ summary: 'Restore a soft-deleted task from Trash' })
+  restore(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.tasksService.restore(user, id);
+  }
+
+  @Delete('tasks/:id/permanent')
+  @RequirePermissions('task.delete')
+  @ApiOperation({ summary: 'Permanently delete a task and its dependent records' })
+  permanentDelete(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.tasksService.permanentDelete(user, id);
   }
 
   @Post('tasks/:id/clone')

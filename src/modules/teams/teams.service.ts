@@ -144,8 +144,14 @@ export class TeamsService {
     const code = dto.code.toUpperCase().trim();
     const existing = await this.teamModel.findOne({
       where: { organizationId: actor.organizationId, code },
+      paranoid: false,
     });
     if (existing) {
+      if (existing.deletedAt) {
+        throw new ConflictException(
+          'A deleted team with this code is currently in Trash. Restore it or permanently delete it from Trash first.',
+        );
+      }
       throw new ConflictException(`Team code "${code}" already exists`);
     }
 
@@ -269,6 +275,76 @@ export class TeamsService {
     });
 
     return { deleted: true };
+  }
+
+  async findTrash(organizationId: string) {
+    return this.teamModel.findAll({
+      where: { organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: ['id', 'name', 'code', 'description', 'status', 'deletedAt', 'createdAt'],
+      include: [{ model: Department, attributes: ['id', 'name', 'code'], paranoid: false }],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restore(actor: AuthenticatedUser, id: string) {
+    const team = await this.teamModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!team) throw new NotFoundException('Team not found');
+    if (!team.deletedAt) {
+      throw new BadRequestException('Team is not in Trash');
+    }
+
+    await team.restore();
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'team',
+      entityId: team.id,
+      action: 'restored',
+      summary: `Restored team "${team.name}" (${team.code}) from Trash`,
+    });
+
+    return this.findOne(actor.organizationId, team.id);
+  }
+
+  async permanentDelete(actor: AuthenticatedUser, id: string) {
+    const team = await this.teamModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!team) throw new NotFoundException('Team not found');
+
+    await this.sequelize.transaction(async (transaction) => {
+      const replacements = { teamId: team.id, orgId: actor.organizationId };
+      await this.sequelize.query('DELETE FROM team_members WHERE team_id = :teamId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'UPDATE projects SET team_id = NULL WHERE organization_id = :orgId AND team_id = :teamId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE boards SET team_id = NULL WHERE team_id = :teamId',
+        { replacements, transaction },
+      );
+      await team.destroy({ force: true, transaction });
+    });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'team',
+      entityId: team.id,
+      action: 'permanently_deleted',
+      summary: `Permanently deleted team "${team.name}" (${team.code})`,
+    });
+
+    return { permanentlyDeleted: true, id: team.id };
   }
 
   async addMember(actor: AuthenticatedUser, teamId: string, dto: TeamMemberActionDto) {

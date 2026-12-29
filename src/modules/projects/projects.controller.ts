@@ -50,6 +50,13 @@ export class ProjectsController {
     return this.projectsService.findAll(user, query);
   }
 
+  @Get('trash')
+  @RequirePermissions('project.delete')
+  @ApiOperation({ summary: 'List soft-deleted projects in Trash' })
+  findTrash(@CurrentUser() user: AuthenticatedUser) {
+    return this.projectsService.findTrash(user);
+  }
+
   @Get(':id')
   @RequirePermissions('project.view')
   @ApiOperation({ summary: 'Get project details and member directory' })
@@ -83,10 +90,17 @@ export class ProjectsController {
   }
 
   @Post(':id/restore')
-  @RequirePermissions('project.archive')
-  @ApiOperation({ summary: 'Restore an archived project' })
+  @RequirePermissions('project.delete')
+  @ApiOperation({ summary: 'Restore a soft-deleted or archived project' })
   restore(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.projectsService.restore(user, id);
+  }
+
+  @Delete(':id/permanent')
+  @RequirePermissions('project.delete')
+  @ApiOperation({ summary: 'Permanently delete a project and its dependent records' })
+  permanentDelete(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.projectsService.permanentDelete(user, id);
   }
 
   @Post(':id/clone')

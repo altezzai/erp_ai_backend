@@ -327,6 +327,11 @@ export class ProjectsService {
       paranoid: false,
     });
     if (exists) {
+      if (exists.deletedAt) {
+        throw new ConflictException(
+          'A deleted project with this project key is currently in Trash. Restore it or permanently delete it from Trash first.',
+        );
+      }
       throw new ConflictException(`Project key "${projectKey}" already exists in this organization`);
     }
 
@@ -509,7 +514,26 @@ export class ProjectsService {
   }
 
   async restore(actor: AuthenticatedUser, id: string) {
-    const project = await this.verifyProjectAccess(actor, id);
+    const project = await this.projectModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    if (project.deletedAt) {
+      await project.restore();
+      await this.projectActivityService.log({
+        organizationId: actor.organizationId,
+        projectId: project.id,
+        userId: actor.userId,
+        activityType: 'project_restored',
+        summary: `Restored project "${project.name}" from Trash`,
+      });
+      return this.findOne(actor, project.id);
+    }
+
     await project.update({ status: 'in_progress', archivedAt: null, updatedBy: actor.userId });
     await this.projectActivityService.log({
       organizationId: actor.organizationId,
@@ -519,6 +543,201 @@ export class ProjectsService {
       summary: `Restored project "${project.name}"`,
     });
     return project;
+  }
+
+  async findTrash(actor: AuthenticatedUser) {
+    return this.projectModel.findAll({
+      where: { organizationId: actor.organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: [
+        'id',
+        'name',
+        'projectKey',
+        'status',
+        'priority',
+        'projectType',
+        'deletedAt',
+        'createdAt',
+      ],
+      include: [{ model: ProjectCategory, attributes: ['id', 'name', 'code', 'color'] }],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async permanentDelete(actor: AuthenticatedUser, id: string) {
+    const project = await this.projectModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    await this.sequelize.transaction(async (transaction) => {
+      const replacements = { projectId: project.id, orgId: actor.organizationId };
+
+      // Clean up task children for all tasks in this project (including soft-deleted tasks)
+      await this.sequelize.query(
+        'DELETE FROM task_reminders WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_attachments WHERE project_id = :projectId OR task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM comment_reactions WHERE comment_id IN (SELECT id FROM task_comments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId))',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_comments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_checklist_items WHERE checklist_id IN (SELECT id FROM task_checklists WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId))',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_checklists WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_watchers WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_dependencies WHERE source_task_id IN (SELECT id FROM tasks WHERE project_id = :projectId) OR target_task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_label_assignments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM task_histories WHERE project_id = :projectId OR task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM backlog_items WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM sprint_tasks WHERE task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM worklogs WHERE project_id = :projectId OR task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM active_timers WHERE project_id = :projectId OR task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM dev_task_links WHERE project_id = :projectId OR task_id IN (SELECT id FROM tasks WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE tasks SET parent_task_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM tasks WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+
+      // Clean up project-level dependent records
+      await this.sequelize.query('DELETE FROM project_milestones WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM project_members WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM project_activities WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM workflow_assignments WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM sprints WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'DELETE FROM board_columns WHERE board_id IN (SELECT id FROM boards WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'DELETE FROM board_members WHERE board_id IN (SELECT id FROM boards WHERE project_id = :projectId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM boards WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM client_project_access WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'DELETE FROM client_deliverable_approvals WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM resource_allocations WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM portfolio_projects WHERE project_id = :projectId', {
+        replacements,
+        transaction,
+      });
+
+      // Unlink nullable project references in HR, CRM, finance, documents, and portfolio tables
+      await this.sequelize.query(
+        'UPDATE employee_goals SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE crm_opportunities SET converted_project_id = NULL WHERE converted_project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE client_support_requests SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE enterprise_documents SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE contracts SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE expense_requests SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE invoices SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE portfolio_risks SET project_id = NULL WHERE project_id = :projectId',
+        { replacements, transaction },
+      );
+
+      await project.destroy({ force: true, transaction });
+    });
+
+    return { permanentlyDeleted: true, id: project.id };
   }
 
   async clone(actor: AuthenticatedUser, id: string, dto: CloneProjectDto) {

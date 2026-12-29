@@ -183,8 +183,14 @@ export class DepartmentsService {
     const code = dto.code.toUpperCase().trim();
     const existing = await this.departmentModel.findOne({
       where: { organizationId: actor.organizationId, code },
+      paranoid: false,
     });
     if (existing) {
+      if (existing.deletedAt) {
+        throw new ConflictException(
+          'A deleted department with this code is currently in Trash. Restore it or permanently delete it from Trash first.',
+        );
+      }
       throw new ConflictException(`Department code "${code}" already exists`);
     }
 
@@ -312,6 +318,84 @@ export class DepartmentsService {
     });
 
     return { deleted: true };
+  }
+
+  async findTrash(organizationId: string) {
+    return this.departmentModel.findAll({
+      where: { organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: ['id', 'name', 'code', 'description', 'status', 'deletedAt', 'createdAt'],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restore(actor: AuthenticatedUser, id: string) {
+    const dept = await this.departmentModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+    if (!dept.deletedAt) {
+      throw new BadRequestException('Department is not in Trash');
+    }
+
+    await dept.restore();
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'department',
+      entityId: dept.id,
+      action: 'restored',
+      summary: `Restored department "${dept.name}" (${dept.code}) from Trash`,
+    });
+
+    return this.findOne(actor.organizationId, dept.id);
+  }
+
+  async permanentDelete(actor: AuthenticatedUser, id: string) {
+    const dept = await this.departmentModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!dept) throw new NotFoundException('Department not found');
+
+    const sequelize = this.departmentModel.sequelize!;
+    await sequelize.transaction(async (transaction) => {
+      const replacements = { deptId: dept.id, orgId: actor.organizationId };
+      await sequelize.query(
+        'UPDATE departments SET parent_department_id = NULL WHERE organization_id = :orgId AND parent_department_id = :deptId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE employees SET department_id = NULL WHERE organization_id = :orgId AND department_id = :deptId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE teams SET department_id = NULL WHERE organization_id = :orgId AND department_id = :deptId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE projects SET department_id = NULL WHERE organization_id = :orgId AND department_id = :deptId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE employee_goals SET department_id = NULL WHERE department_id = :deptId',
+        { replacements, transaction },
+      );
+      await dept.destroy({ force: true, transaction });
+    });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'department',
+      entityId: dept.id,
+      action: 'permanently_deleted',
+      summary: `Permanently deleted department "${dept.name}" (${dept.code})`,
+    });
+
+    return { permanentlyDeleted: true, id: dept.id };
   }
 
   async addEmployee(actor: AuthenticatedUser, departmentId: string, employeeId: string) {

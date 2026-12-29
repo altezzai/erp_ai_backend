@@ -733,6 +733,138 @@ export class TasksService {
     return { deleted: true };
   }
 
+  async findTrash(actor: AuthenticatedUser) {
+    return this.taskModel.findAll({
+      where: { organizationId: actor.organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: [
+        'id',
+        'taskKey',
+        'title',
+        'priority',
+        'dueDate',
+        'projectId',
+        'deletedAt',
+        'createdAt',
+      ],
+      include: [{ model: Project, attributes: ['id', 'name', 'projectKey'], paranoid: false }],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restore(actor: AuthenticatedUser, id: string) {
+    const task = await this.taskModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!task) throw new NotFoundException('Task not found');
+    if (!task.deletedAt) {
+      throw new BadRequestException('Task is not in Trash');
+    }
+
+    await task.restore();
+
+    await this.taskHistoryService.record({
+      organizationId: actor.organizationId,
+      projectId: task.projectId,
+      taskId: task.id,
+      userId: actor.userId,
+      actionType: 'task_restored',
+      summary: `Restored ${task.taskKey}: ${task.title} from Trash`,
+    });
+
+    return this.findOne(actor, task.id);
+  }
+
+  async permanentDelete(actor: AuthenticatedUser, id: string) {
+    const task = await this.taskModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!task) throw new NotFoundException('Task not found');
+
+    await this.sequelize.transaction(async (transaction) => {
+      const replacements = { taskId: task.id };
+
+      await this.sequelize.query('DELETE FROM task_reminders WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM task_attachments WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'DELETE FROM comment_reactions WHERE comment_id IN (SELECT id FROM task_comments WHERE task_id = :taskId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM task_comments WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'DELETE FROM task_checklist_items WHERE checklist_id IN (SELECT id FROM task_checklists WHERE task_id = :taskId)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM task_checklists WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM task_assignees WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM task_watchers WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query(
+        'DELETE FROM task_dependencies WHERE source_task_id = :taskId OR target_task_id = :taskId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM task_label_assignments WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM task_histories WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM backlog_items WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM sprint_tasks WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM worklogs WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM active_timers WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM dev_task_links WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('UPDATE project_activities SET task_id = NULL WHERE task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('UPDATE tasks SET parent_task_id = NULL WHERE parent_task_id = :taskId', {
+        replacements,
+        transaction,
+      });
+
+      await task.destroy({ force: true, transaction });
+    });
+
+    return { permanentlyDeleted: true, id: task.id };
+  }
+
   // --- Subtasks ---
   async findSubtasks(actor: AuthenticatedUser, parentTaskId: string) {
     const parent = await this.taskModel.findOne({

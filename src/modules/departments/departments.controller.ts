@@ -38,6 +38,13 @@ export class DepartmentsController {
     return this.departmentsService.findAll(user.organizationId, query);
   }
 
+  @Get('trash')
+  @RequirePermissions('departments:delete')
+  @ApiOperation({ summary: 'List soft-deleted departments in Trash' })
+  findTrash(@CurrentUser() user: AuthenticatedUser) {
+    return this.departmentsService.findTrash(user.organizationId);
+  }
+
   @Get('hierarchy')
   @RequirePermissions('departments:view')
   @ApiOperation({ summary: 'Get department hierarchy tree' })
@@ -80,6 +87,20 @@ export class DepartmentsController {
   @ApiOperation({ summary: 'Delete department with dependency validation' })
   remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.departmentsService.remove(user, id);
+  }
+
+  @Post(':id/restore')
+  @RequirePermissions('departments:delete')
+  @ApiOperation({ summary: 'Restore a soft-deleted department from Trash' })
+  restore(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.departmentsService.restore(user, id);
+  }
+
+  @Delete(':id/permanent')
+  @RequirePermissions('departments:delete')
+  @ApiOperation({ summary: 'Permanently delete a department' })
+  permanentDelete(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.departmentsService.permanentDelete(user, id);
   }
 
   @Post(':id/employees')

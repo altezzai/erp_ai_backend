@@ -34,6 +34,13 @@ export class TeamsController {
     return this.teamsService.findAll(user.organizationId, query);
   }
 
+  @Get('trash')
+  @RequirePermissions('teams:delete')
+  @ApiOperation({ summary: 'List soft-deleted teams in Trash' })
+  findTrash(@CurrentUser() user: AuthenticatedUser) {
+    return this.teamsService.findTrash(user.organizationId);
+  }
+
   @Get(':id')
   @RequirePermissions('teams:view')
   @ApiOperation({ summary: 'Get team profile and member directory' })
@@ -69,6 +76,20 @@ export class TeamsController {
   @ApiOperation({ summary: 'Delete a team' })
   remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.teamsService.remove(user, id);
+  }
+
+  @Post(':id/restore')
+  @RequirePermissions('teams:delete')
+  @ApiOperation({ summary: 'Restore a soft-deleted team from Trash' })
+  restore(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.teamsService.restore(user, id);
+  }
+
+  @Delete(':id/permanent')
+  @RequirePermissions('teams:delete')
+  @ApiOperation({ summary: 'Permanently delete a team' })
+  permanentDelete(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.teamsService.permanentDelete(user, id);
   }
 
   @Post(':id/members')

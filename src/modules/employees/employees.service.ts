@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
+import { Sequelize } from 'sequelize-typescript';
 import { Employee } from './models/employee.model';
 import { EmployeeDocument } from './models/employee-document.model';
 import { Department } from '../departments/models/department.model';
@@ -27,6 +28,8 @@ export class EmployeesService {
     @InjectModel(EmployeeDocument) private readonly documentModel: typeof EmployeeDocument,
     @InjectModel(Department) private readonly departmentModel: typeof Department,
     @InjectModel(Designation) private readonly designationModel: typeof Designation,
+    @InjectModel(User) private readonly userModel: typeof User,
+    private readonly sequelize: Sequelize,
     private readonly activityLogsService: ActivityLogsService,
     private readonly uploadsService: UploadsService,
     private readonly authService: AuthService,
@@ -121,16 +124,28 @@ export class EmployeesService {
     const email = dto.email.toLowerCase().trim();
     const existingEmail = await this.employeeModel.findOne({
       where: { organizationId: actor.organizationId, email },
+      paranoid: false,
     });
     if (existingEmail) {
+      if (existingEmail.deletedAt) {
+        throw new ConflictException(
+          'A deleted employee with this email is currently in Trash. Restore it or permanently delete it from Trash first.',
+        );
+      }
       throw new ConflictException(`Employee with email "${email}" already exists`);
     }
 
     const employeeCode = dto.employeeCode?.trim().toUpperCase() || (await this.generateEmployeeCode(actor.organizationId));
     const existingCode = await this.employeeModel.findOne({
       where: { organizationId: actor.organizationId, employeeCode },
+      paranoid: false,
     });
     if (existingCode) {
+      if (existingCode.deletedAt) {
+        throw new ConflictException(
+          'A deleted employee with this employee code is currently in Trash. Restore it or permanently delete it from Trash first.',
+        );
+      }
       throw new ConflictException(`Employee code "${employeeCode}" already exists`);
     }
 
@@ -278,6 +293,181 @@ export class EmployeesService {
     });
 
     return { deleted: true };
+  }
+
+  async findTrash(organizationId: string) {
+    return this.employeeModel.findAll({
+      where: { organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: [
+        'id',
+        'employeeCode',
+        'firstName',
+        'lastName',
+        'email',
+        'phone',
+        'employmentStatus',
+        'employmentType',
+        'profilePhotoUrl',
+        'deletedAt',
+        'createdAt',
+      ],
+      include: [
+        { model: Department, attributes: ['id', 'name', 'code'], paranoid: false },
+        { model: Designation, attributes: ['id', 'name', 'code'], paranoid: false },
+      ],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restore(actor: AuthenticatedUser, id: string) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+    if (!emp.deletedAt) {
+      throw new BadRequestException('Employee is not in Trash');
+    }
+
+    await emp.restore();
+
+    if (emp.userId) {
+      const user = await this.userModel.findOne({
+        where: { id: emp.userId, organizationId: actor.organizationId },
+        paranoid: false,
+      });
+      if (user) {
+        if (user.deletedAt) {
+          await user.restore();
+        }
+        if (user.status !== 'active') {
+          await user.update({ status: 'active', updatedBy: actor.userId });
+        }
+      }
+    }
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'restored',
+      summary: `Restored employee ${emp.firstName} ${emp.lastName} (${emp.employeeCode}) from Trash`,
+    });
+
+    return this.findOne(actor.organizationId, emp.id);
+  }
+
+  async permanentDelete(actor: AuthenticatedUser, id: string) {
+    const emp = await this.employeeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      paranoid: false,
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    await this.sequelize.transaction(async (transaction) => {
+      const replacements = { empId: emp.id, orgId: actor.organizationId, email: emp.email };
+
+      // Unlink nullable employee FK references
+      await this.sequelize.query(
+        'UPDATE employees SET reporting_manager_id = NULL WHERE organization_id = :orgId AND reporting_manager_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE departments SET head_employee_id = NULL WHERE organization_id = :orgId AND head_employee_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE teams SET leader_employee_id = NULL WHERE organization_id = :orgId AND leader_employee_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE projects SET project_manager_id = NULL WHERE organization_id = :orgId AND project_manager_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE projects SET project_lead_id = NULL WHERE organization_id = :orgId AND project_lead_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE tasks SET primary_assignee_id = NULL WHERE organization_id = :orgId AND primary_assignee_id = :empId',
+        { replacements, transaction },
+      );
+      await this.sequelize.query(
+        'UPDATE tasks SET reporter_employee_id = NULL WHERE organization_id = :orgId AND reporter_employee_id = :empId',
+        { replacements, transaction },
+      );
+
+      // Delete dependent join/invitation/document records
+      await this.sequelize.query(
+        'DELETE FROM user_invitations WHERE organization_id = :orgId AND (employee_id = :empId OR email = :email)',
+        { replacements, transaction },
+      );
+      await this.sequelize.query('DELETE FROM employee_documents WHERE employee_id = :empId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM team_members WHERE employee_id = :empId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM project_members WHERE employee_id = :empId', {
+        replacements,
+        transaction,
+      });
+      await this.sequelize.query('DELETE FROM task_assignees WHERE employee_id = :empId', {
+        replacements,
+        transaction,
+      });
+
+      const linkedUserId = emp.userId;
+      await emp.destroy({ force: true, transaction });
+
+      if (linkedUserId && linkedUserId !== actor.userId) {
+        const userRepl = { userId: linkedUserId };
+        await this.sequelize.query('DELETE FROM user_sessions WHERE user_id = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.sequelize.query('DELETE FROM password_resets WHERE user_id = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.sequelize.query('DELETE FROM user_roles WHERE user_id = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.sequelize.query('DELETE FROM login_histories WHERE user_id = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.sequelize.query('DELETE FROM notifications WHERE user_id = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.sequelize.query('DELETE FROM task_attachments WHERE uploaded_by = :userId', {
+          replacements: userRepl,
+          transaction,
+        });
+        await this.userModel.destroy({
+          where: { id: linkedUserId, organizationId: actor.organizationId },
+          force: true,
+          transaction,
+        });
+      }
+    });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'employee',
+      entityId: emp.id,
+      action: 'permanently_deleted',
+      summary: `Permanently deleted employee ${emp.firstName} ${emp.lastName} (${emp.employeeCode})`,
+    });
+
+    return { permanentlyDeleted: true, id: emp.id };
   }
 
   async uploadPhoto(actor: AuthenticatedUser, id: string, file: Express.Multer.File) {

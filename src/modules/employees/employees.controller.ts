@@ -60,6 +60,13 @@ export class EmployeesController {
     return this.employeesService.findAll(user.organizationId, query);
   }
 
+  @Get('trash')
+  @RequirePermissions('employees:delete')
+  @ApiOperation({ summary: 'List soft-deleted employees in Trash' })
+  findTrash(@CurrentUser() user: AuthenticatedUser) {
+    return this.employeesService.findTrash(user.organizationId);
+  }
+
   @Get('export/csv')
   @RequirePermissions('employees:export')
   @Header('Content-Type', 'text/csv')
@@ -125,6 +132,20 @@ export class EmployeesController {
   @ApiOperation({ summary: 'Soft delete an employee' })
   remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.employeesService.remove(user, id);
+  }
+
+  @Post(':id/restore')
+  @RequirePermissions('employees:delete')
+  @ApiOperation({ summary: 'Restore a soft-deleted employee from Trash' })
+  restore(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.employeesService.restore(user, id);
+  }
+
+  @Delete(':id/permanent')
+  @RequirePermissions('employees:delete')
+  @ApiOperation({ summary: 'Permanently delete an employee and clean up dependent records' })
+  permanentDelete(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.employeesService.permanentDelete(user, id);
   }
 
   @Post(':id/photo')

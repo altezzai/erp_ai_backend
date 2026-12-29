@@ -26,23 +26,23 @@ jobs:
       - name: Copy build to VPS (temporary)
         uses: appleboy/scp-action@v1
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_KEY }}
+          host: ${{ secrets.VPS_HOST_PROD }}
+          username: ${{ secrets.VPS_USER_PROD }}
+          key: ${{ secrets.VPS_KEY_PROD }}
           source: "dist,package.json,package-lock.json,.sequelizerc"
-          target: ${{ secrets.DEPLOY_PATH }}/_temp
+          target: ${{ secrets.DEPLOY_PATH_PROD }}/_temp
           overwrite: true
 
       - name: Deploy, run migrations, and restart PM2
         uses: appleboy/ssh-action@v0.1.10
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_KEY }}
+          host: ${{ secrets.VPS_HOST_PROD }}
+          username: ${{ secrets.VPS_USER_PROD }}
+          key: ${{ secrets.VPS_KEY_PROD }}
           script: |
             set -e
-            DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
-            APP_USER="${{ secrets.APP_USER }}"
+            DEPLOY_PATH="${{ secrets.DEPLOY_PATH_PROD }}"
+            APP_USER="${{ secrets.APP_USER_PROD }}"
 
             cd "$DEPLOY_PATH"
             mkdir -p uploads
@@ -64,5 +64,5 @@ jobs:
             npm ci --omit=dev
             npm run migrate:prod
 
-            pm2 restart altezzai-nest-api || pm2 start dist/main.js --name altezzai-nest-api
+            pm2 restart erp || pm2 start dist/main.js --name erp
             EOF
