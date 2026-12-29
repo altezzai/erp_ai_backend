@@ -26,6 +26,7 @@ import { UsersService } from '../users/users.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { MailService } from '../mail/mail.service';
+import { UploadsService } from '../uploads/uploads.service';
 import {
   ActivateAccountDto,
   ChangePasswordDto,
@@ -53,6 +54,7 @@ export class AuthService {
     private readonly activityLogsService: ActivityLogsService,
     private readonly notificationsService: NotificationsService,
     private readonly mailService: MailService,
+    private readonly uploadsService: UploadsService,
     @InjectModel(Organization) private readonly organizationModel: typeof Organization,
     @InjectModel(User) private readonly userModel: typeof User,
     @InjectModel(Role) private readonly roleModel: typeof Role,
@@ -298,6 +300,32 @@ export class AuthService {
       ...this.formatUserResponse(user),
       employee: employee ?? null,
     };
+  }
+
+  async uploadAvatar(actor: AuthenticatedUser, file: Express.Multer.File) {
+    const user = await this.userModel.findOne({
+      where: { id: actor.userId, organizationId: actor.organizationId },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const saved = this.uploadsService.saveFile(file, actor.organizationId, 'avatars', [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ]);
+
+    await user.update({ avatarUrl: saved.url, updatedBy: actor.userId });
+
+    const employee = await this.employeeModel.findOne({
+      where: { userId: user.id, organizationId: actor.organizationId },
+    });
+    if (employee) {
+      await employee.update({ profilePhotoUrl: saved.url, updatedBy: actor.userId });
+    }
+
+    return { avatarUrl: saved.url };
   }
 
   async forgotPassword(dto: ForgotPasswordDto) {

@@ -7,13 +7,14 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import { Project } from './models/project.model';
 import { ProjectCategory } from '../project-categories/models/project-category.model';
-import { ProjectMember } from '../project-members/models/project-member.model';
+import { ProjectMember, ProjectMemberRole } from '../project-members/models/project-member.model';
 import { Employee } from '../employees/models/employee.model';
 import { Department } from '../departments/models/department.model';
 import { Team } from '../teams/models/team.model';
+import { TeamMember } from '../teams/models/team-member.model';
 import { Task } from '../tasks/models/task.model';
 import { TaskStatus } from '../task-types/models/task-status.model';
 import { CloneProjectDto, CreateProjectDto, UpdateProjectDto } from './dto/project.dto';
@@ -29,10 +30,110 @@ export class ProjectsService {
     @InjectModel(ProjectMember) private readonly memberModel: typeof ProjectMember,
     @InjectModel(Employee) private readonly employeeModel: typeof Employee,
     @InjectModel(Task) private readonly taskModel: typeof Task,
+    @InjectModel(Team) private readonly teamModel: typeof Team,
+    @InjectModel(TeamMember) private readonly teamMemberModel: typeof TeamMember,
     private readonly sequelize: Sequelize,
     private readonly projectActivityService: ProjectActivityService,
     private readonly uploadsService: UploadsService,
   ) {}
+
+  private async getTeamEmployeeIds(
+    organizationId: string,
+    teamId: string,
+    transaction?: Transaction,
+  ): Promise<string[]> {
+    const [team, members] = await Promise.all([
+      this.teamModel.findOne({
+        where: { id: teamId, organizationId },
+        attributes: ['id', 'leaderEmployeeId'],
+        transaction,
+      }),
+      this.teamMemberModel.findAll({
+        where: { organizationId, teamId },
+        attributes: ['employeeId'],
+        transaction,
+      }),
+    ]);
+
+    const ids = new Set<string>();
+    if (team?.leaderEmployeeId) {
+      ids.add(team.leaderEmployeeId);
+    }
+    for (const m of members) {
+      if (m.employeeId) ids.add(m.employeeId);
+    }
+    return Array.from(ids);
+  }
+
+  private async upsertProjectMember(
+    organizationId: string,
+    projectId: string,
+    employeeId: string,
+    projectRole: ProjectMemberRole,
+    actorUserId: string,
+    transaction?: Transaction,
+  ): Promise<void> {
+    const existing = await this.memberModel.findOne({
+      where: { organizationId, projectId, employeeId },
+      transaction,
+    });
+    if (existing) {
+      if (existing.projectRole !== projectRole) {
+        await existing.update({ projectRole, updatedBy: actorUserId }, { transaction });
+      }
+      return;
+    }
+
+    await this.memberModel.create(
+      {
+        organizationId,
+        projectId,
+        employeeId,
+        projectRole,
+        joinedAt: new Date(),
+        createdBy: actorUserId,
+        updatedBy: actorUserId,
+      } as ProjectMember,
+      { transaction },
+    );
+  }
+
+  private async addMissingTeamMembers(
+    organizationId: string,
+    projectId: string,
+    teamId: string,
+    actorUserId: string,
+    transaction?: Transaction,
+  ): Promise<void> {
+    const teamEmpIds = await this.getTeamEmployeeIds(organizationId, teamId, transaction);
+    if (teamEmpIds.length === 0) return;
+
+    const existing = await this.memberModel.findAll({
+      where: { organizationId, projectId },
+      attributes: ['employeeId'],
+      transaction,
+    });
+    const existingIds = new Set(existing.map((m) => m.employeeId));
+    const missingIds = teamEmpIds.filter((empId) => !existingIds.has(empId));
+
+    if (missingIds.length === 0) return;
+
+    await this.memberModel.bulkCreate(
+      missingIds.map(
+        (employeeId) =>
+          ({
+            organizationId,
+            projectId,
+            employeeId,
+            projectRole: 'contributor',
+            joinedAt: new Date(),
+            createdBy: actorUserId,
+            updatedBy: actorUserId,
+          }) as ProjectMember,
+      ),
+      { transaction },
+    );
+  }
 
   async verifyProjectAccess(actor: AuthenticatedUser, projectId: string): Promise<Project> {
     const project = await this.projectModel.findOne({
@@ -289,6 +390,19 @@ export class ProjectsService {
         initialMembers.set(creatorEmp.id, 'project_manager');
       }
 
+      if (dto.teamId) {
+        const teamEmpIds = await this.getTeamEmployeeIds(
+          actor.organizationId,
+          dto.teamId,
+          transaction,
+        );
+        for (const empId of teamEmpIds) {
+          if (!initialMembers.has(empId)) {
+            initialMembers.set(empId, 'contributor');
+          }
+        }
+      }
+
       if (initialMembers.size > 0) {
         await this.memberModel.bulkCreate(
           Array.from(initialMembers.entries()).map(
@@ -323,10 +437,51 @@ export class ProjectsService {
 
   async update(actor: AuthenticatedUser, id: string, dto: UpdateProjectDto) {
     const project = await this.verifyProjectAccess(actor, id);
-    await project.update({
-      ...dto,
-      name: dto.name ? dto.name.trim() : project.name,
-      updatedBy: actor.userId,
+    const prevManagerId = project.projectManagerId;
+    const prevLeadId = project.projectLeadId;
+    const prevTeamId = project.teamId;
+
+    await this.sequelize.transaction(async (transaction) => {
+      await project.update(
+        {
+          ...dto,
+          name: dto.name ? dto.name.trim() : project.name,
+          updatedBy: actor.userId,
+        },
+        { transaction },
+      );
+
+      if (dto.projectManagerId && dto.projectManagerId !== prevManagerId) {
+        await this.upsertProjectMember(
+          actor.organizationId,
+          project.id,
+          dto.projectManagerId,
+          'project_manager',
+          actor.userId,
+          transaction,
+        );
+      }
+
+      if (dto.projectLeadId && dto.projectLeadId !== prevLeadId) {
+        await this.upsertProjectMember(
+          actor.organizationId,
+          project.id,
+          dto.projectLeadId,
+          'project_lead',
+          actor.userId,
+          transaction,
+        );
+      }
+
+      if (dto.teamId && dto.teamId !== prevTeamId) {
+        await this.addMissingTeamMembers(
+          actor.organizationId,
+          project.id,
+          dto.teamId,
+          actor.userId,
+          transaction,
+        );
+      }
     });
 
     await this.projectActivityService.log({

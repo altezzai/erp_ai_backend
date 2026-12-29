@@ -30,6 +30,10 @@ describe('AuthService', () => {
       sendPasswordResetEmail: jest.fn().mockResolvedValue({ sent: true }),
       ...(overrides.mailService as Record<string, unknown>),
     };
+    const uploadsService = {
+      saveFile: jest.fn().mockReturnValue({ url: '/uploads/org1/avatars/avatar.png' }),
+      ...(overrides.uploadsService as Record<string, unknown>),
+    };
     const modelStub = () => ({
       findOne: jest.fn(),
       findByPk: jest.fn(),
@@ -46,6 +50,7 @@ describe('AuthService', () => {
       activityLogsService as never,
       notificationsService as never,
       mailService as never,
+      uploadsService as never,
       (overrides.organizationModel ?? modelStub()) as never,
       (overrides.userModel ?? modelStub()) as never,
       (overrides.roleModel ?? modelStub()) as never,
@@ -189,5 +194,50 @@ describe('AuthService', () => {
         resetUrl: expect.stringMatching(/^https:\/\/erp\.example\.com\/reset-password\?token=/),
       }),
     );
+  });
+
+  it('uploads user avatar and syncs employee.profilePhotoUrl when linked', async () => {
+    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const empUpdate = jest.fn().mockResolvedValue(undefined);
+    const uploadsService = {
+      saveFile: jest.fn().mockReturnValue({ url: '/uploads/org1/avatars/test.webp' }),
+    };
+
+    const service = makeService({
+      uploadsService,
+      userModel: {
+        findOne: jest.fn().mockResolvedValue({ id: 'u1', organizationId: 'org1', update: userUpdate }),
+      },
+      employeeModel: {
+        findOne: jest.fn().mockResolvedValue({ id: 'emp1', userId: 'u1', update: empUpdate }),
+      },
+    });
+
+    const fakeFile = {
+      originalname: 'photo.webp',
+      mimetype: 'image/webp',
+      size: 1024,
+      buffer: Buffer.from('img'),
+    } as Express.Multer.File;
+
+    const result = await service.uploadAvatar(
+      { userId: 'u1', organizationId: 'org1' } as never,
+      fakeFile,
+    );
+
+    expect(result).toEqual({ avatarUrl: '/uploads/org1/avatars/test.webp' });
+    expect(uploadsService.saveFile).toHaveBeenCalledWith(fakeFile, 'org1', 'avatars', [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ]);
+    expect(userUpdate).toHaveBeenCalledWith({
+      avatarUrl: '/uploads/org1/avatars/test.webp',
+      updatedBy: 'u1',
+    });
+    expect(empUpdate).toHaveBeenCalledWith({
+      profilePhotoUrl: '/uploads/org1/avatars/test.webp',
+      updatedBy: 'u1',
+    });
   });
 });
