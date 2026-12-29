@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/sequelize';
 import { WhereOptions } from 'sequelize';
 import { ActivityLog } from './models/activity-log.model';
 import { User } from '../users/models/user.model';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 export interface CreateActivityLogInput {
   organizationId: string;
@@ -40,8 +40,7 @@ export class ActivityLogsService {
     organizationId: string,
     query: PaginationQueryDto & { entityType?: string; entityId?: string },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const { page, limit } = normalizePagination(query, 20);
     const where: WhereOptions<ActivityLog> = { organizationId };
 
     if (query.entityType) {

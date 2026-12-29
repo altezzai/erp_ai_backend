@@ -44,6 +44,21 @@ export interface PaginatedResult<T> {
   };
 }
 
+export function normalizePagination(
+  query: { page?: number | string; limit?: number | string },
+  defaultLimit = 10,
+  maxLimit = 100,
+): { page: number; limit: number; offset: number } {
+  const rawPage = Number(query.page);
+  const rawLimit = Number(query.limit);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), maxLimit)
+      : defaultLimit;
+  return { page, limit, offset: (page - 1) * limit };
+}
+
 export function buildPaginatedResult<T>(
   items: T[],
   total: number,

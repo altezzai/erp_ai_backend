@@ -99,6 +99,7 @@ module.exports = {
     const allKeys = permRows.map((p) => p.key);
     grantKeys('super_admin', allKeys);
     grantKeys('org_admin', allKeys);
+    grantKeys('hr_admin', ['project.view', 'task.view', 'task.assign']);
     grantKeys('project_manager', allKeys);
     grantKeys('project_lead', allKeys.filter((k) => k !== 'project.delete'));
     grantKeys('team_leader', [

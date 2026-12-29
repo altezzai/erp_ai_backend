@@ -4,7 +4,7 @@ import { WhereOptions } from 'sequelize';
 import { ProjectActivity } from './models/project-activity.model';
 import { User } from '../users/models/user.model';
 import { Task } from '../tasks/models/task.model';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 export interface LogProjectActivityInput {
   organizationId: string;
@@ -40,8 +40,7 @@ export class ProjectActivityService {
     projectId: string,
     query: PaginationQueryDto & { activityType?: string; userId?: string },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const { page, limit } = normalizePagination(query, 20);
     const where: WhereOptions<ProjectActivity> = { organizationId, projectId };
     if (query.activityType) where.activityType = query.activityType;
     if (query.userId) where.userId = query.userId;

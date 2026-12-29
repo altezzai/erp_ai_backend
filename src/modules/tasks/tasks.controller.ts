@@ -14,13 +14,18 @@ import {
   UpdateTaskDto,
   UpdateTaskStatusDto,
 } from './dto/task.dto';
+import { SendTaskReminderDto } from './dto/task-reminder.dto';
+import { TaskRemindersService } from './task-reminders.service';
 import { TasksService } from './tasks.service';
 
 @ApiTags('Tasks')
 @ApiBearerAuth()
 @Controller()
 export class TasksController {
-  constructor(private readonly tasksService: TasksService) {}
+  constructor(
+    private readonly tasksService: TasksService,
+    private readonly taskRemindersService: TaskRemindersService,
+  ) {}
 
   @Post('tasks')
   @RequirePermissions('task.create')
@@ -206,5 +211,24 @@ export class TasksController {
     @Param('dependencyId') dependencyId: string,
   ) {
     return this.tasksService.removeDependency(user, dependencyId);
+  }
+
+  // --- Reminders ---
+  @Post('tasks/:id/remind')
+  @RequirePermissions('task.assign')
+  @ApiOperation({ summary: 'Send a manual email and in-app reminder to task assignees' })
+  sendReminder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: SendTaskReminderDto,
+  ) {
+    return this.taskRemindersService.sendManualReminder(user, id, dto);
+  }
+
+  @Get('tasks/:id/reminders')
+  @RequirePermissions('task.view')
+  @ApiOperation({ summary: 'List manual and automatic reminder history for a task' })
+  listReminders(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.taskRemindersService.listReminders(user, id);
   }
 }

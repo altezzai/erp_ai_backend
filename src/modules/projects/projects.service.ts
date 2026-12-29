@@ -17,7 +17,7 @@ import { Team } from '../teams/models/team.model';
 import { Task } from '../tasks/models/task.model';
 import { TaskStatus } from '../task-types/models/task-status.model';
 import { CloneProjectDto, CreateProjectDto, UpdateProjectDto } from './dto/project.dto';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ProjectActivityService } from '../project-activity/project-activity.service';
 import { UploadsService } from '../uploads/uploads.service';
@@ -77,8 +77,7 @@ export class ProjectsService {
       includeArchived?: string;
     },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 12;
+    const { page, limit } = normalizePagination(query, 12);
     const where: Record<string, unknown> = { organizationId: actor.organizationId };
 
     if (query.status) {

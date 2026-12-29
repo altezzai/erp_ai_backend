@@ -14,7 +14,7 @@ import { Department } from '../departments/models/department.model';
 import { Designation } from '../designations/models/designation.model';
 import { Organization } from '../organizations/models/organization.model';
 import { CreateTeamDto, TeamMemberActionDto, UpdateTeamDto } from './dto/team.dto';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 
@@ -64,8 +64,7 @@ export class TeamsService {
     organizationId: string,
     query: PaginationQueryDto & { departmentId?: string; status?: string },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 10;
+    const { page, limit } = normalizePagination(query, 10);
     const where: Record<string, unknown> = { organizationId };
 
     if (query.departmentId) where.departmentId = query.departmentId;

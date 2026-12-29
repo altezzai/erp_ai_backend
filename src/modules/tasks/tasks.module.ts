@@ -3,6 +3,8 @@ import { SequelizeModule } from '@nestjs/sequelize';
 import { Task } from './models/task.model';
 import { TaskChecklist } from './models/task-checklist.model';
 import { TaskChecklistItem } from './models/task-checklist-item.model';
+import { TaskReminder } from './models/task-reminder.model';
+import { User } from '../users/models/user.model';
 import { Project } from '../projects/models/project.model';
 import { TaskType } from '../task-types/models/task-type.model';
 import { TaskStatus } from '../task-types/models/task-status.model';
@@ -14,6 +16,7 @@ import { TaskWatcher } from '../task-watchers/models/task-watcher.model';
 import { Employee } from '../employees/models/employee.model';
 import { ProjectsModule } from '../projects/projects.module';
 import { TasksService } from './tasks.service';
+import { TaskRemindersService } from './task-reminders.service';
 import { TasksController } from './tasks.controller';
 
 @Module({
@@ -23,6 +26,8 @@ import { TasksController } from './tasks.controller';
       Task,
       TaskChecklist,
       TaskChecklistItem,
+      TaskReminder,
+      User,
       Project,
       TaskType,
       TaskStatus,
@@ -35,7 +40,7 @@ import { TasksController } from './tasks.controller';
     ]),
   ],
   controllers: [TasksController],
-  providers: [TasksService],
-  exports: [TasksService, SequelizeModule],
+  providers: [TasksService, TaskRemindersService],
+  exports: [TasksService, TaskRemindersService, SequelizeModule],
 })
 export class TasksModule {}

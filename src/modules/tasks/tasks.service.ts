@@ -23,7 +23,7 @@ import { ProjectMilestone } from '../project-milestones/models/project-milestone
 import { ProjectsService } from '../projects/projects.service';
 import { TaskHistoryService } from '../task-history/task-history.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import {
   BulkTaskActionDto,
@@ -167,8 +167,7 @@ export class TasksService {
       onlyRoot?: string;
     },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const { page, limit } = normalizePagination(query, 20);
     const where: Record<string, unknown> = { organizationId: actor.organizationId };
 
     if (query.projectId) {

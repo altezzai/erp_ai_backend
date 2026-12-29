@@ -14,7 +14,7 @@ import { User } from '../users/models/user.model';
 import { Role } from '../roles/models/role.model';
 import { Team } from '../teams/models/team.model';
 import { CreateEmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { UploadsService } from '../uploads/uploads.service';
@@ -49,8 +49,7 @@ export class EmployeesService {
       employmentType?: string;
     },
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 10;
+    const { page, limit } = normalizePagination(query, 10);
     const where: Record<string, unknown> = { organizationId };
 
     if (query.departmentId) where.departmentId = query.departmentId;

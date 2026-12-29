@@ -6,7 +6,7 @@ import { Role } from '../roles/models/role.model';
 import { Permission } from '../permissions/models/permission.model';
 import { Organization } from '../organizations/models/organization.model';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { buildPaginatedResult, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 
 @Injectable()
@@ -43,8 +43,7 @@ export class UsersService {
   }
 
   async findAll(organizationId: string, query: PaginationQueryDto & { status?: string }) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 10;
+    const { page, limit } = normalizePagination(query, 10);
     const where: Record<string, unknown> = { organizationId };
 
     if (query.status) {

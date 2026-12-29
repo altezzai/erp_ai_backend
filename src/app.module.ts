@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { SequelizeModule } from '@nestjs/sequelize';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { CommonModule } from './common/common.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -38,6 +39,7 @@ import { Task } from './modules/tasks/models/task.model';
 import { TaskAssignee } from './modules/task-assignees/models/task-assignee.model';
 import { TaskChecklist } from './modules/tasks/models/task-checklist.model';
 import { TaskChecklistItem } from './modules/tasks/models/task-checklist-item.model';
+import { TaskReminder } from './modules/tasks/models/task-reminder.model';
 import { TaskDependency } from './modules/task-dependencies/models/task-dependency.model';
 import { TaskWatcher } from './modules/task-watchers/models/task-watcher.model';
 import { TaskComment } from './modules/task-comments/models/task-comment.model';
@@ -189,6 +191,7 @@ export const ALL_MODELS = [
   TaskAssignee,
   TaskChecklist,
   TaskChecklistItem,
+  TaskReminder,
   TaskDependency,
   TaskWatcher,
   TaskComment,
@@ -273,6 +276,7 @@ export const ALL_MODELS = [
       isGlobal: true,
       envFilePath: ['.env', '../.env'],
     }),
+    ScheduleModule.forRoot(),
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
