@@ -28,6 +28,9 @@ export class LeaveType extends Model<LeaveType> {
   @Column({ type: DataType.STRING(30), allowNull: false })
   code: string;
 
+  @Column({ type: DataType.TEXT, allowNull: true })
+  description: string | null;
+
   @Default(12)
   @Column({ type: DataType.FLOAT, allowNull: false })
   defaultDaysPerYear: number;
@@ -36,9 +39,25 @@ export class LeaveType extends Model<LeaveType> {
   @Column({ type: DataType.BOOLEAN, allowNull: false })
   isPaid: boolean;
 
+  @Default(true)
+  @Column({ type: DataType.BOOLEAN, allowNull: false })
+  requiresApproval: boolean;
+
+  @Default(false)
+  @Column({ type: DataType.BOOLEAN, allowNull: false })
+  carryForwardEnabled: boolean;
+
+  @Default(0)
+  @Column({ type: DataType.FLOAT, allowNull: false })
+  maxCarryForwardDays: number;
+
   @Default('#635BDB')
   @Column({ type: DataType.STRING(20), allowNull: false })
   color: string;
+
+  @Default(true)
+  @Column({ type: DataType.BOOLEAN, allowNull: false })
+  isActive: boolean;
 
   @CreatedAt
   createdAt: Date;

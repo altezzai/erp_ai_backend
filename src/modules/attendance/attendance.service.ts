@@ -5,13 +5,18 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { AttendanceRecord } from './models/attendance-record.model';
 import { AttendanceCorrectionRequest } from './models/attendance-correction.model';
 import { Employee } from '../employees/models/employee.model';
-import { Organization } from '../organizations/models/organization.model';
+import { Department } from '../departments/models/department.model';
+import { Designation } from '../designations/models/designation.model';
+import { extractOfficeGeofence, Organization } from '../organizations/models/organization.model';
 import { NotificationsService } from '../notifications/notifications.service';
+import { buildPaginatedResult, normalizePagination } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
+import { CheckInDto } from './dto/attendance.dto';
 
 @Injectable()
 export class AttendanceService {
@@ -38,10 +43,19 @@ export class AttendanceService {
     return (h || 9) * 60 + (m || 0);
   }
 
-  async checkIn(
-    actor: AuthenticatedUser,
-    dto?: { workMode?: 'office' | 'wfh' | 'remote'; notes?: string },
-  ) {
+  calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+    const R = 6371000; // Earth radius in meters
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  }
+
+  async checkIn(actor: AuthenticatedUser, dto?: CheckInDto) {
     const emp = await this.requireEmployee(actor);
     const now = new Date();
     const todayStr = now.toISOString().slice(0, 10);
@@ -54,14 +68,62 @@ export class AttendanceService {
     }
 
     const org = await this.orgModel.findByPk(actor.organizationId);
+    const workMode = dto?.workMode ?? 'office';
+    const geofence = extractOfficeGeofence(org?.settings);
+
+    const hasCoords =
+      typeof dto?.latitude === 'number' &&
+      Number.isFinite(dto.latitude) &&
+      typeof dto?.longitude === 'number' &&
+      Number.isFinite(dto.longitude);
+
+    let checkInLatitude: number | null = hasCoords ? dto!.latitude! : null;
+    let checkInLongitude: number | null = hasCoords ? dto!.longitude! : null;
+    let checkInDistanceMeters: number | null = null;
+
+    if (hasCoords && geofence.officeLatitude !== null && geofence.officeLongitude !== null) {
+      checkInDistanceMeters = Math.round(
+        this.calculateDistanceMeters(
+          dto!.latitude!,
+          dto!.longitude!,
+          geofence.officeLatitude,
+          geofence.officeLongitude,
+        ),
+      );
+    }
+
+    if (
+      workMode === 'office' &&
+      geofence.officeGeofenceEnabled &&
+      geofence.officeLatitude !== null &&
+      geofence.officeLongitude !== null
+    ) {
+      if (!hasCoords) {
+        throw new BadRequestException('Location access is required for Work From Office check-in.');
+      }
+      if (checkInDistanceMeters !== null && checkInDistanceMeters > geofence.officeRadiusMeters) {
+        throw new BadRequestException(
+          `You are ${Math.round(checkInDistanceMeters)}m away from the office (allowed radius: ${geofence.officeRadiusMeters}m). Please check in near the office or choose WFH/Remote.`,
+        );
+      }
+    }
+
     const startMins = this.parseHhMm(org?.workingHours?.start ?? '09:00');
     const nowMins = now.getHours() * 60 + now.getMinutes();
     const isLate = nowMins > startMins + 15; // 15-minute grace period
-    const workMode = dto?.workMode ?? 'office';
     const status = workMode === 'wfh' ? 'wfh' : isLate ? 'late' : 'present';
 
     if (existing) {
-      await existing.update({ checkInAt: now, isLate, workMode, status, notes: dto?.notes ?? existing.notes });
+      await existing.update({
+        checkInAt: now,
+        isLate,
+        workMode,
+        status,
+        notes: dto?.notes ?? existing.notes,
+        checkInLatitude,
+        checkInLongitude,
+        checkInDistanceMeters,
+      });
       return existing;
     }
 
@@ -74,6 +136,9 @@ export class AttendanceService {
       isLate,
       workMode,
       notes: dto?.notes ?? null,
+      checkInLatitude,
+      checkInLongitude,
+      checkInDistanceMeters,
     } as AttendanceRecord);
   }
 
@@ -125,6 +190,76 @@ export class AttendanceService {
     });
     const today = items.find((r) => r.attendanceDate === todayStr) ?? null;
     return { today, items };
+  }
+
+  async getRecords(
+    actor: AuthenticatedUser,
+    query: {
+      employeeId?: string;
+      departmentId?: string;
+      startDate?: string;
+      endDate?: string;
+      status?: string;
+      workMode?: string;
+      page?: number | string;
+      limit?: number | string;
+    },
+  ) {
+    const { page, limit, offset } = normalizePagination(query, 20);
+    const where: Record<string, unknown> = { organizationId: actor.organizationId };
+
+    if (query.employeeId) where.employeeId = query.employeeId;
+    if (query.status) where.status = query.status;
+    if (query.workMode) where.workMode = query.workMode;
+
+    if (query.startDate && query.endDate) {
+      where.attendanceDate = { [Op.between]: [query.startDate, query.endDate] };
+    } else if (query.startDate) {
+      where.attendanceDate = { [Op.gte]: query.startDate };
+    } else if (query.endDate) {
+      where.attendanceDate = { [Op.lte]: query.endDate };
+    }
+
+    const employeeInclude: Record<string, unknown> = {
+      model: Employee,
+      attributes: ['id', 'employeeCode', 'firstName', 'lastName', 'email', 'profilePhotoUrl'],
+      include: [
+        { model: Department, attributes: ['id', 'name'] },
+        { model: Designation, attributes: ['id', 'name'] },
+      ],
+    };
+
+    if (query.departmentId) {
+      employeeInclude.where = { departmentId: query.departmentId };
+      employeeInclude.required = true;
+    }
+
+    const { rows, count } = await this.recordModel.findAndCountAll({
+      where,
+      attributes: [
+        'id',
+        'attendanceDate',
+        'checkInAt',
+        'checkOutAt',
+        'workedMinutes',
+        'status',
+        'workMode',
+        'notes',
+        'checkInLatitude',
+        'checkInLongitude',
+        'checkInDistanceMeters',
+      ],
+      include: [employeeInclude],
+      order: [
+        ['attendanceDate', 'DESC'],
+        ['checkInAt', 'DESC'],
+      ],
+      limit,
+      offset,
+      distinct: true,
+    });
+
+    return buildPaginatedResult(rows, count, page, limit);
   }
 
   async getOrganizationSummary(actor: AuthenticatedUser, date?: string) {

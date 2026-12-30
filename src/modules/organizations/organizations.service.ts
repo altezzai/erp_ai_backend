@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Organization } from './models/organization.model';
+import { extractOfficeGeofence, Organization } from './models/organization.model';
 import { CreateOrganizationDto, UpdateOrganizationDto } from './dto/organization.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
@@ -15,12 +15,20 @@ export class OrganizationsService {
     private readonly uploadsService: UploadsService,
   ) {}
 
+  private formatOrganization(org: Organization) {
+    const json = org.toJSON() as unknown as Record<string, unknown>;
+    return {
+      ...json,
+      ...extractOfficeGeofence(org.settings),
+    };
+  }
+
   async getCurrent(organizationId: string) {
     const org = await this.organizationModel.findByPk(organizationId);
     if (!org) {
       throw new NotFoundException('Organization not found');
     }
-    return org;
+    return this.formatOrganization(org);
   }
 
   async create(actor: AuthenticatedUser, dto: CreateOrganizationDto) {
@@ -53,9 +61,45 @@ export class OrganizationsService {
   }
 
   async updateCurrent(actor: AuthenticatedUser, dto: UpdateOrganizationDto) {
-    const org = await this.getCurrent(actor.organizationId);
+    const org = await this.organizationModel.findByPk(actor.organizationId);
+    if (!org) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    const {
+      officeGeofenceEnabled,
+      officeLatitude,
+      officeLongitude,
+      officeRadiusMeters,
+      officeLocationLabel,
+      settings: incomingSettings,
+      ...restDto
+    } = dto;
+
+    const mergedSettings: Record<string, unknown> = {
+      ...(org.settings ?? {}),
+      ...(incomingSettings ?? {}),
+    };
+
+    if (officeGeofenceEnabled !== undefined) {
+      mergedSettings.officeGeofenceEnabled = officeGeofenceEnabled;
+    }
+    if (officeLatitude !== undefined) {
+      mergedSettings.officeLatitude = officeLatitude;
+    }
+    if (officeLongitude !== undefined) {
+      mergedSettings.officeLongitude = officeLongitude;
+    }
+    if (officeRadiusMeters !== undefined) {
+      mergedSettings.officeRadiusMeters = officeRadiusMeters;
+    }
+    if (officeLocationLabel !== undefined) {
+      mergedSettings.officeLocationLabel = officeLocationLabel;
+    }
+
     await org.update({
-      ...dto,
+      ...restDto,
+      settings: mergedSettings,
       updatedBy: actor.userId,
     });
 
@@ -68,11 +112,14 @@ export class OrganizationsService {
       summary: `Updated organization profile for "${org.name}"`,
     });
 
-    return org;
+    return this.formatOrganization(org);
   }
 
   async uploadLogo(actor: AuthenticatedUser, file: Express.Multer.File) {
-    const org = await this.getCurrent(actor.organizationId);
+    const org = await this.organizationModel.findByPk(actor.organizationId);
+    if (!org) {
+      throw new NotFoundException('Organization not found');
+    }
     const saved = this.uploadsService.saveFile(file, actor.organizationId, 'logos', ['image/']);
     await org.update({ logoUrl: saved.url, updatedBy: actor.userId });
 
@@ -85,6 +132,6 @@ export class OrganizationsService {
       summary: `Updated organization logo`,
     });
 
-    return { logoUrl: saved.url, organization: org };
+    return { logoUrl: saved.url, organization: this.formatOrganization(org) };
   }
 }

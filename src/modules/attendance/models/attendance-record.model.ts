@@ -80,6 +80,15 @@ export class AttendanceRecord extends Model<AttendanceRecord> {
   @Column({ type: DataType.TEXT, allowNull: true })
   notes: string | null;
 
+  @Column({ type: DataType.DOUBLE, allowNull: true })
+  checkInLatitude: number | null;
+
+  @Column({ type: DataType.DOUBLE, allowNull: true })
+  checkInLongitude: number | null;
+
+  @Column({ type: DataType.FLOAT, allowNull: true })
+  checkInDistanceMeters: number | null;
+
   @CreatedAt
   createdAt: Date;
 

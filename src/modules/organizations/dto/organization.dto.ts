@@ -2,9 +2,11 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsEmail,
   IsIn,
   IsInt,
+  IsNumber,
   IsObject,
   IsOptional,
   IsString,
@@ -229,4 +231,39 @@ export class UpdateOrganizationDto {
   @IsOptional()
   @IsIn(['active', 'inactive'])
   status?: 'active' | 'inactive';
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  officeGeofenceEnabled?: boolean;
+
+  @ApiPropertyOptional({ nullable: true, example: 12.9716 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  officeLatitude?: number | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 77.5946 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  officeLongitude?: number | null;
+
+  @ApiPropertyOptional({ default: 200, minimum: 50, maximum: 5000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(50)
+  @Max(5000)
+  officeRadiusMeters?: number;
+
+  @ApiPropertyOptional({ nullable: true, example: 'Altezzai HQ' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  officeLocationLabel?: string | null;
 }

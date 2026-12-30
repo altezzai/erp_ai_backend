@@ -4,6 +4,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { AttendanceService } from './attendance.service';
+import { CheckInDto } from './dto/attendance.dto';
 
 @ApiTags('Attendance')
 @ApiBearerAuth()
@@ -12,11 +13,8 @@ export class AttendanceController {
   constructor(private readonly service: AttendanceService) {}
 
   @Post('check-in')
-  @ApiOperation({ summary: 'Employee server-timestamped check-in' })
-  checkIn(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto?: { workMode?: 'office' | 'wfh' | 'remote'; notes?: string },
-  ) {
+  @ApiOperation({ summary: 'Employee server-timestamped check-in (with optional office geofencing)' })
+  checkIn(@CurrentUser() user: AuthenticatedUser, @Body() dto?: CheckInDto) {
     return this.service.checkIn(user, dto);
   }
 
@@ -33,6 +31,26 @@ export class AttendanceController {
   @ApiOperation({ summary: 'Get authenticated employee attendance history and today status' })
   myRecords(@CurrentUser() user: AuthenticatedUser) {
     return this.service.getMyRecords(user);
+  }
+
+  @Get('records')
+  @RequirePermissions('attendance.view')
+  @ApiOperation({ summary: 'List organization attendance check-in/check-out records with filters and pagination' })
+  findRecords(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query()
+    query: {
+      employeeId?: string;
+      departmentId?: string;
+      startDate?: string;
+      endDate?: string;
+      status?: string;
+      workMode?: string;
+      page?: number | string;
+      limit?: number | string;
+    },
+  ) {
+    return this.service.getRecords(user, query);
   }
 
   @Get('summary')

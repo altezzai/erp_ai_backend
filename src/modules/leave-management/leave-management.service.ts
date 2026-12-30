@@ -1,13 +1,27 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { LeaveType } from './models/leave-type.model';
 import { EmployeeLeaveBalance } from './models/employee-leave-balance.model';
 import { LeaveRequest } from './models/leave-request.model';
 import { AttendanceRecord } from '../attendance/models/attendance-record.model';
 import { Employee } from '../employees/models/employee.model';
+import { Department } from '../departments/models/department.model';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
+import {
+  AllocateLeaveBalancesDto,
+  CreateLeaveTypeDto,
+  UpdateLeaveBalanceDto,
+  UpdateLeaveTypeDto,
+} from './dto/leave-policy.dto';
 
 @Injectable()
 export class LeaveManagementService {
@@ -22,11 +36,350 @@ export class LeaveManagementService {
   ) {}
 
   findTypes(organizationId: string) {
-    return this.leaveTypeModel.findAll({ where: { organizationId }, order: [['name', 'ASC']] });
+    return this.leaveTypeModel.findAll({
+      where: { organizationId },
+      attributes: [
+        'id',
+        'name',
+        'code',
+        'description',
+        'color',
+        'defaultDaysPerYear',
+        'isPaid',
+        'requiresApproval',
+        'carryForwardEnabled',
+        'maxCarryForwardDays',
+        'isActive',
+        'createdAt',
+        'updatedAt',
+      ],
+      order: [['name', 'ASC']],
+    });
+  }
+
+  async createLeaveType(actor: AuthenticatedUser, dto: CreateLeaveTypeDto) {
+    const code = dto.code.toUpperCase().trim();
+    const existing = await this.leaveTypeModel.findOne({
+      where: { organizationId: actor.organizationId, code },
+    });
+    if (existing) {
+      throw new ConflictException(`Leave type code "${code}" already exists in this organization`);
+    }
+
+    const leaveType = await this.leaveTypeModel.create({
+      organizationId: actor.organizationId,
+      name: dto.name.trim(),
+      code,
+      description: dto.description?.trim() ?? null,
+      defaultDaysPerYear: dto.defaultDaysPerYear ?? 12,
+      isPaid: dto.isPaid ?? true,
+      requiresApproval: dto.requiresApproval ?? true,
+      carryForwardEnabled: dto.carryForwardEnabled ?? false,
+      maxCarryForwardDays: dto.maxCarryForwardDays ?? 0,
+      color: dto.color ?? '#635BDB',
+      isActive: dto.isActive ?? true,
+    } as LeaveType);
+
+    let allocatedEmployees = 0;
+    if (dto.autoAllocate && leaveType.isActive) {
+      const year = new Date().getFullYear();
+      const employees = await this.employeeModel.findAll({
+        where: { organizationId: actor.organizationId, employmentStatus: 'active' },
+        attributes: ['id'],
+      });
+      for (const emp of employees) {
+        const [, created] = await this.balanceModel.findOrCreate({
+          where: { employeeId: emp.id, leaveTypeId: leaveType.id, year },
+          defaults: {
+            organizationId: actor.organizationId,
+            employeeId: emp.id,
+            leaveTypeId: leaveType.id,
+            year,
+            allocatedDays: leaveType.defaultDaysPerYear,
+            usedDays: 0,
+          } as EmployeeLeaveBalance,
+        });
+        if (created) allocatedEmployees += 1;
+      }
+    }
+
+    return {
+      ...(leaveType.toJSON() as unknown as Record<string, unknown>),
+      allocatedEmployees,
+    };
+  }
+
+  async updateLeaveType(actor: AuthenticatedUser, id: string, dto: UpdateLeaveTypeDto) {
+    const leaveType = await this.leaveTypeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!leaveType) {
+      throw new NotFoundException('Leave type not found');
+    }
+
+    if (dto.code) {
+      const normalizedCode = dto.code.toUpperCase().trim();
+      if (normalizedCode !== leaveType.code) {
+        const duplicate = await this.leaveTypeModel.findOne({
+          where: { organizationId: actor.organizationId, code: normalizedCode, id: { [Op.ne]: id } },
+        });
+        if (duplicate) {
+          throw new ConflictException(`Leave type code "${normalizedCode}" already exists`);
+        }
+      }
+    }
+
+    await leaveType.update({
+      ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+      ...(dto.code !== undefined ? { code: dto.code.toUpperCase().trim() } : {}),
+      ...(dto.description !== undefined ? { description: dto.description } : {}),
+      ...(dto.defaultDaysPerYear !== undefined ? { defaultDaysPerYear: dto.defaultDaysPerYear } : {}),
+      ...(dto.isPaid !== undefined ? { isPaid: dto.isPaid } : {}),
+      ...(dto.requiresApproval !== undefined ? { requiresApproval: dto.requiresApproval } : {}),
+      ...(dto.carryForwardEnabled !== undefined
+        ? { carryForwardEnabled: dto.carryForwardEnabled }
+        : {}),
+      ...(dto.maxCarryForwardDays !== undefined
+        ? { maxCarryForwardDays: dto.maxCarryForwardDays }
+        : {}),
+      ...(dto.color !== undefined ? { color: dto.color } : {}),
+      ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+    });
+
+    return leaveType;
+  }
+
+  async deleteLeaveType(actor: AuthenticatedUser, id: string) {
+    const leaveType = await this.leaveTypeModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!leaveType) {
+      throw new NotFoundException('Leave type not found');
+    }
+
+    const usedInRequests = await this.requestModel.count({
+      where: { organizationId: actor.organizationId, leaveTypeId: id },
+    });
+
+    if (usedInRequests > 0) {
+      await leaveType.update({ isActive: false });
+      return {
+        deleted: false,
+        deactivated: true,
+        message: 'Leave type is already used in leave requests and has been deactivated instead.',
+        leaveType,
+      };
+    }
+
+    await this.sequelize.transaction(async (transaction) => {
+      await this.balanceModel.destroy({
+        where: { organizationId: actor.organizationId, leaveTypeId: id },
+        transaction,
+      });
+      await leaveType.destroy({ transaction });
+    });
+
+    return { deleted: true, deactivated: false, id };
+  }
+
+  async allocateForEmployee(organizationId: string, employeeId: string, year?: number) {
+    const targetYear = year ?? new Date().getFullYear();
+    const activeTypes = await this.leaveTypeModel.findAll({
+      where: { organizationId, isActive: true },
+    });
+    let createdCount = 0;
+    for (const lt of activeTypes) {
+      const [, created] = await this.balanceModel.findOrCreate({
+        where: { employeeId, leaveTypeId: lt.id, year: targetYear },
+        defaults: {
+          organizationId,
+          employeeId,
+          leaveTypeId: lt.id,
+          year: targetYear,
+          allocatedDays: lt.defaultDaysPerYear,
+          usedDays: 0,
+        } as EmployeeLeaveBalance,
+      });
+      if (created) createdCount += 1;
+    }
+    return createdCount;
+  }
+
+  async allocateBalances(actor: AuthenticatedUser, dto: AllocateLeaveBalancesDto) {
+    const year = dto.year ?? new Date().getFullYear();
+    const activeTypes = await this.leaveTypeModel.findAll({
+      where: { organizationId: actor.organizationId, isActive: true },
+    });
+
+    const empWhere: Record<string, unknown> = {
+      organizationId: actor.organizationId,
+      employmentStatus: 'active',
+    };
+    if (dto.employeeId) {
+      empWhere.id = dto.employeeId;
+    }
+    const employees = await this.employeeModel.findAll({
+      where: empWhere,
+      attributes: ['id'],
+    });
+
+    if (dto.employeeId && employees.length === 0) {
+      throw new NotFoundException('Active employee not found in this organization');
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    for (const emp of employees) {
+      for (const lt of activeTypes) {
+        const [balance, created] = await this.balanceModel.findOrCreate({
+          where: { employeeId: emp.id, leaveTypeId: lt.id, year },
+          defaults: {
+            organizationId: actor.organizationId,
+            employeeId: emp.id,
+            leaveTypeId: lt.id,
+            year,
+            allocatedDays: lt.defaultDaysPerYear,
+            usedDays: 0,
+          } as EmployeeLeaveBalance,
+        });
+        if (created) {
+          createdCount += 1;
+        } else if (dto.syncAllocatedDays && balance.allocatedDays !== lt.defaultDaysPerYear) {
+          await balance.update({ allocatedDays: lt.defaultDaysPerYear });
+          updatedCount += 1;
+        }
+      }
+    }
+
+    return {
+      year,
+      employeesProcessed: employees.length,
+      leaveTypesCount: activeTypes.length,
+      createdCount,
+      updatedCount,
+    };
+  }
+
+  async getOrganizationBalances(
+    actor: AuthenticatedUser,
+    query: { year?: number; employeeId?: string },
+  ) {
+    const year = query.year ?? new Date().getFullYear();
+    const where: Record<string, unknown> = {
+      organizationId: actor.organizationId,
+      year,
+    };
+    if (query.employeeId) {
+      where.employeeId = query.employeeId;
+    }
+
+    const [balances, pendingRequests] = await Promise.all([
+      this.balanceModel.findAll({
+        where,
+        include: [
+          {
+            model: Employee,
+            as: 'employee',
+            attributes: ['id', 'employeeCode', 'firstName', 'lastName'],
+            include: [{ model: Department, attributes: ['id', 'name'] }],
+          },
+          {
+            model: LeaveType,
+            as: 'leaveType',
+            attributes: ['id', 'name', 'code', 'color'],
+          },
+        ],
+      }),
+      this.requestModel.findAll({
+        where: {
+          organizationId: actor.organizationId,
+          status: 'pending',
+          ...(query.employeeId ? { employeeId: query.employeeId } : {}),
+          startDate: { [Op.between]: [`${year}-01-01`, `${year}-12-31`] },
+        },
+        attributes: ['employeeId', 'leaveTypeId', 'totalDays'],
+      }),
+    ]);
+
+    const pendingMap = new Map<string, number>();
+    for (const req of pendingRequests) {
+      const key = `${req.employeeId}:${req.leaveTypeId}`;
+      pendingMap.set(key, Number(((pendingMap.get(key) ?? 0) + Number(req.totalDays || 0)).toFixed(1)));
+    }
+
+    return balances
+      .map((b) => {
+        const key = `${b.employeeId}:${b.leaveTypeId}`;
+        const pendingDays = pendingMap.get(key) ?? 0;
+        const remainingDays = Math.max(0, Number((b.allocatedDays - b.usedDays).toFixed(1)));
+        return {
+          id: b.id,
+          year: b.year,
+          allocatedDays: b.allocatedDays,
+          usedDays: b.usedDays,
+          pendingDays,
+          remainingDays,
+          employee: b.employee
+            ? {
+                id: b.employee.id,
+                employeeCode: b.employee.employeeCode,
+                firstName: b.employee.firstName,
+                lastName: b.employee.lastName,
+                department: b.employee.department
+                  ? { id: b.employee.department.id, name: b.employee.department.name }
+                  : null,
+              }
+            : null,
+          leaveType: b.leaveType
+            ? {
+                id: b.leaveType.id,
+                name: b.leaveType.name,
+                code: b.leaveType.code,
+                color: b.leaveType.color,
+              }
+            : null,
+        };
+      })
+      .sort((a, b) => {
+        const empCmp = (a.employee?.firstName ?? '').localeCompare(b.employee?.firstName ?? '');
+        if (empCmp !== 0) return empCmp;
+        return (a.leaveType?.name ?? '').localeCompare(b.leaveType?.name ?? '');
+      });
+  }
+
+  async updateBalance(actor: AuthenticatedUser, id: string, dto: UpdateLeaveBalanceDto) {
+    const balance = await this.balanceModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+      include: [
+        {
+          model: Employee,
+          attributes: ['id', 'employeeCode', 'firstName', 'lastName'],
+          include: [{ model: Department, attributes: ['id', 'name'] }],
+        },
+        { model: LeaveType, attributes: ['id', 'name', 'code', 'color'] },
+      ],
+    });
+    if (!balance) {
+      throw new NotFoundException('Leave balance record not found');
+    }
+
+    await balance.update({ allocatedDays: dto.allocatedDays });
+    const remainingDays = Math.max(
+      0,
+      Number((balance.allocatedDays - balance.usedDays).toFixed(1)),
+    );
+
+    return {
+      ...(balance.toJSON() as unknown as Record<string, unknown>),
+      remainingDays,
+    };
   }
 
   private async ensureBalances(organizationId: string, employeeId: string, year: number) {
-    const types = await this.leaveTypeModel.findAll({ where: { organizationId } });
+    const types = await this.leaveTypeModel.findAll({
+      where: { organizationId, isActive: true },
+    });
     for (const lt of types) {
       await this.balanceModel.findOrCreate({
         where: { employeeId, leaveTypeId: lt.id, year },

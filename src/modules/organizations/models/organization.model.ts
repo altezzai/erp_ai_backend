@@ -20,6 +20,44 @@ export interface HolidayItem {
   name: string;
 }
 
+export interface OfficeGeofenceSettings {
+  officeGeofenceEnabled: boolean;
+  officeLatitude: number | null;
+  officeLongitude: number | null;
+  officeRadiusMeters: number;
+  officeLocationLabel: string | null;
+}
+
+export function extractOfficeGeofence(
+  settings?: Record<string, unknown> | null,
+): OfficeGeofenceSettings {
+  const s = settings ?? {};
+  const enabled = Boolean(s.officeGeofenceEnabled);
+  const lat =
+    typeof s.officeLatitude === 'number' && Number.isFinite(s.officeLatitude)
+      ? s.officeLatitude
+      : null;
+  const lng =
+    typeof s.officeLongitude === 'number' && Number.isFinite(s.officeLongitude)
+      ? s.officeLongitude
+      : null;
+  const rawRadius = Number(s.officeRadiusMeters);
+  const radius =
+    Number.isFinite(rawRadius) && rawRadius >= 50 && rawRadius <= 5000 ? rawRadius : 200;
+  const label =
+    typeof s.officeLocationLabel === 'string' && s.officeLocationLabel.trim().length > 0
+      ? s.officeLocationLabel.trim()
+      : null;
+
+  return {
+    officeGeofenceEnabled: enabled,
+    officeLatitude: lat,
+    officeLongitude: lng,
+    officeRadiusMeters: radius,
+    officeLocationLabel: label,
+  };
+}
+
 @Table({
   tableName: 'organizations',
   underscored: true,

@@ -29,6 +29,9 @@ export class EmployeeLeaveBalance extends Model<EmployeeLeaveBalance> {
   @Column({ type: DataType.UUID, allowNull: false })
   employeeId: string;
 
+  @BelongsTo(() => Employee, 'employeeId')
+  employee: Employee;
+
   @ForeignKey(() => LeaveType)
   @Column({ type: DataType.UUID, allowNull: false })
   leaveTypeId: string;

@@ -20,6 +20,7 @@ import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { UploadsService } from '../uploads/uploads.service';
 import { AuthService } from '../auth/auth.service';
+import { LeaveManagementService } from '../leave-management/leave-management.service';
 
 @Injectable()
 export class EmployeesService {
@@ -33,6 +34,7 @@ export class EmployeesService {
     private readonly activityLogsService: ActivityLogsService,
     private readonly uploadsService: UploadsService,
     private readonly authService: AuthService,
+    private readonly leaveManagementService: LeaveManagementService,
   ) {}
 
   private async generateEmployeeCode(organizationId: string): Promise<string> {
@@ -200,6 +202,12 @@ export class EmployeesService {
       action: 'created',
       summary: `Added employee ${emp.firstName} ${emp.lastName} (${emp.employeeCode})`,
     });
+
+    try {
+      await this.leaveManagementService.allocateForEmployee(actor.organizationId, emp.id);
+    } catch {
+      // Do not fail employee creation if leave balances cannot be pre-allocated
+    }
 
     let invitation: Record<string, unknown> | null = null;
     if (dto.sendInvitation) {
