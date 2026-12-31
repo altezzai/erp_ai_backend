@@ -2,8 +2,10 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
@@ -16,10 +18,16 @@ import { extractOfficeGeofence, Organization } from '../organizations/models/org
 import { NotificationsService } from '../notifications/notifications.service';
 import { buildPaginatedResult, normalizePagination } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
-import { CheckInDto } from './dto/attendance.dto';
+import {
+  CheckInDto,
+  UpdateAttendanceRecordDto,
+  UpsertAttendanceRecordDto,
+} from './dto/attendance.dto';
 
 @Injectable()
 export class AttendanceService {
+  private readonly logger = new Logger(AttendanceService.name);
+
   constructor(
     @InjectModel(AttendanceRecord) private readonly recordModel: typeof AttendanceRecord,
     @InjectModel(AttendanceCorrectionRequest)
@@ -262,6 +270,142 @@ export class AttendanceService {
     return buildPaginatedResult(rows, count, page, limit);
   }
 
+  private calculateWorkedMinutes(
+    checkInAt: Date | null,
+    checkOutAt: Date | null,
+    breakMinutes = 0,
+  ): number {
+    if (!checkInAt || !checkOutAt) return 0;
+    if (checkOutAt.getTime() < checkInAt.getTime()) {
+      throw new BadRequestException('Check-out time must be on or after check-in time');
+    }
+    const span = Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000);
+    return Math.max(0, span - Math.max(0, breakMinutes));
+  }
+
+  private async findRecordWithEmployee(organizationId: string, id: string) {
+    return this.recordModel.findOne({
+      where: { id, organizationId },
+      include: [
+        {
+          model: Employee,
+          attributes: ['id', 'employeeCode', 'firstName', 'lastName', 'email', 'profilePhotoUrl'],
+          include: [
+            { model: Department, attributes: ['id', 'name'] },
+            { model: Designation, attributes: ['id', 'name'] },
+          ],
+        },
+      ],
+    });
+  }
+
+  async updateRecord(actor: AuthenticatedUser, id: string, dto: UpdateAttendanceRecordDto) {
+    const record = await this.recordModel.findOne({
+      where: { id, organizationId: actor.organizationId },
+    });
+    if (!record) {
+      throw new NotFoundException('Attendance record not found');
+    }
+
+    const nextCheckInAt =
+      dto.checkInAt !== undefined
+        ? dto.checkInAt
+          ? new Date(dto.checkInAt)
+          : null
+        : record.checkInAt;
+    const nextCheckOutAt =
+      dto.checkOutAt !== undefined
+        ? dto.checkOutAt
+          ? new Date(dto.checkOutAt)
+          : null
+        : record.checkOutAt;
+
+    const timesChanged = dto.checkInAt !== undefined || dto.checkOutAt !== undefined;
+    const nextWorkedMinutes = timesChanged
+      ? this.calculateWorkedMinutes(nextCheckInAt, nextCheckOutAt, record.breakMinutes ?? 0)
+      : record.workedMinutes;
+
+    const nextStatus = dto.status ?? record.status;
+    const nextIsLate =
+      dto.status !== undefined ? dto.status === 'late' : record.isLate;
+
+    await record.update({
+      checkInAt: nextCheckInAt,
+      checkOutAt: nextCheckOutAt,
+      workedMinutes: nextWorkedMinutes,
+      status: nextStatus,
+      isLate: nextIsLate,
+      workMode: dto.workMode ?? record.workMode,
+      notes: dto.notes !== undefined ? dto.notes : record.notes,
+    });
+
+    return (await this.findRecordWithEmployee(actor.organizationId, record.id)) ?? record;
+  }
+
+  async upsertRecord(actor: AuthenticatedUser, dto: UpsertAttendanceRecordDto) {
+    const employee = await this.employeeModel.findOne({
+      where: { id: dto.employeeId, organizationId: actor.organizationId },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found in this organization');
+    }
+
+    const existing = await this.recordModel.findOne({
+      where: {
+        organizationId: actor.organizationId,
+        employeeId: dto.employeeId,
+        attendanceDate: dto.attendanceDate,
+      },
+    });
+
+    const checkInAt =
+      dto.checkInAt !== undefined
+        ? dto.checkInAt
+          ? new Date(dto.checkInAt)
+          : null
+        : existing?.checkInAt ?? null;
+    const checkOutAt =
+      dto.checkOutAt !== undefined
+        ? dto.checkOutAt
+          ? new Date(dto.checkOutAt)
+          : null
+        : existing?.checkOutAt ?? null;
+
+    const workedMinutes = this.calculateWorkedMinutes(
+      checkInAt,
+      checkOutAt,
+      existing?.breakMinutes ?? 0,
+    );
+
+    if (existing) {
+      await existing.update({
+        checkInAt,
+        checkOutAt,
+        workedMinutes,
+        status: dto.status,
+        isLate: dto.status === 'late',
+        workMode: dto.workMode ?? existing.workMode,
+        notes: dto.notes !== undefined ? dto.notes : existing.notes,
+      });
+      return (await this.findRecordWithEmployee(actor.organizationId, existing.id)) ?? existing;
+    }
+
+    const created = await this.recordModel.create({
+      organizationId: actor.organizationId,
+      employeeId: dto.employeeId,
+      attendanceDate: dto.attendanceDate,
+      checkInAt,
+      checkOutAt,
+      workedMinutes,
+      status: dto.status,
+      isLate: dto.status === 'late',
+      workMode: dto.workMode ?? 'office',
+      notes: dto.notes ?? null,
+    } as AttendanceRecord);
+
+    return (await this.findRecordWithEmployee(actor.organizationId, created.id)) ?? created;
+  }
+
   async getOrganizationSummary(actor: AuthenticatedUser, date?: string) {
     const targetDate = date || new Date().toISOString().slice(0, 10);
     const [totalActiveEmployees, todayRecords, pendingCorrections] = await Promise.all([
@@ -378,5 +522,80 @@ export class AttendanceService {
     }
 
     return req;
+  }
+
+  private getTodayIST(): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  }
+
+  private buildShiftEndIST(attendanceDate: string, endTime?: string | null): Date {
+    const raw = (endTime || '18:00').trim();
+    const parts = raw.split(':');
+    const h = Number(parts[0]);
+    const m = Number(parts[1] ?? 0);
+    const hh = String(Number.isFinite(h) && h >= 0 && h <= 23 ? h : 18).padStart(2, '0');
+    const mm = String(Number.isFinite(m) && m >= 0 && m <= 59 ? m : 0).padStart(2, '0');
+    return new Date(`${attendanceDate}T${hh}:${mm}:00+05:30`);
+  }
+
+  @Cron('55 23 * * *', { timeZone: 'Asia/Kolkata' })
+  async autoCheckOutOpenRecords(): Promise<{ date: string; autoCheckedOutCount: number }> {
+    const todayIST = this.getTodayIST();
+
+    const openRecords = await this.recordModel.findAll({
+      where: {
+        checkInAt: { [Op.ne]: null },
+        checkOutAt: { [Op.is]: null },
+        attendanceDate: { [Op.lte]: todayIST },
+      },
+    });
+
+    if (openRecords.length === 0) {
+      return { date: todayIST, autoCheckedOutCount: 0 };
+    }
+
+    const orgIds = Array.from(new Set(openRecords.map((r) => r.organizationId)));
+    const orgs = await this.orgModel.findAll({
+      where: { id: { [Op.in]: orgIds } },
+      attributes: ['id', 'workingHours', 'timezone'],
+    });
+    const orgMap = new Map(orgs.map((o) => [o.id, o]));
+
+    let autoCheckedOutCount = 0;
+
+    for (const record of openRecords) {
+      const org = orgMap.get(record.organizationId);
+      const shiftEndAt = this.buildShiftEndIST(record.attendanceDate, org?.workingHours?.end);
+      const checkInAt = new Date(record.checkInAt!);
+
+      // Guard against late check-ins after shift end so workedMinutes is never negative
+      const checkOutAt = shiftEndAt.getTime() < checkInAt.getTime() ? checkInAt : shiftEndAt;
+      const workedMinutes = Math.max(
+        0,
+        Math.round((checkOutAt.getTime() - checkInAt.getTime()) / 60000),
+      );
+
+      const autoNote = 'Auto checked-out at shift end';
+      const existingNotes = record.notes?.trim();
+      const notes = existingNotes ? `${existingNotes} | ${autoNote}` : autoNote;
+
+      await record.update({
+        checkOutAt,
+        workedMinutes,
+        notes,
+      });
+      autoCheckedOutCount += 1;
+    }
+
+    this.logger.log(
+      `Auto check-out (${todayIST} IST): closed ${autoCheckedOutCount} open attendance record(s)`,
+    );
+
+    return { date: todayIST, autoCheckedOutCount };
   }
 }

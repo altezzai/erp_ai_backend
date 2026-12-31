@@ -100,4 +100,155 @@ describe('AttendanceService (Office Geofencing)', () => {
       expect.objectContaining({ workMode: 'wfh' }),
     );
   });
+
+  it('recalculates workedMinutes when HR/Admin edits checkInAt and checkOutAt', async () => {
+    const updateMock = jest.fn().mockResolvedValue(undefined);
+    const existingRecord = {
+      id: 'rec-1',
+      organizationId: 'org1',
+      checkInAt: new Date('2026-12-30T09:00:00.000Z'),
+      checkOutAt: null,
+      breakMinutes: 0,
+      workedMinutes: 0,
+      status: 'present',
+      isLate: false,
+      workMode: 'office',
+      notes: null,
+      update: updateMock,
+    };
+    const recordModel = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(existingRecord)
+        .mockResolvedValueOnce({ ...existingRecord, workedMinutes: 540 }),
+    };
+    const service = new AttendanceService(
+      recordModel as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { transaction: jest.fn((cb) => cb({})) } as never,
+      { create: jest.fn() } as never,
+    );
+
+    const updated = await service.updateRecord(actor as never, 'rec-1', {
+      checkOutAt: '2026-12-30T18:00:00.000Z',
+      status: 'present',
+      notes: 'Manual checkout adjustment',
+    });
+
+    expect(updateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workedMinutes: 540,
+        status: 'present',
+        notes: 'Manual checkout adjustment',
+      }),
+    );
+    expect(updated.workedMinutes).toBe(540);
+  });
+
+  it('upserts manual attendance record by employeeId + attendanceDate and computes workedMinutes', async () => {
+    const createMock = jest.fn().mockResolvedValue({ id: 'rec-new', workedMinutes: 480 });
+    const recordModel = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'rec-new', workedMinutes: 480, employee: { id: 'emp-1' } }),
+      create: createMock,
+    };
+    const employeeModel = {
+      findOne: jest.fn().mockResolvedValue({ id: 'emp-1', organizationId: 'org1' }),
+    };
+    const service = new AttendanceService(
+      recordModel as never,
+      {} as never,
+      employeeModel as never,
+      {} as never,
+      { transaction: jest.fn((cb) => cb({})) } as never,
+      { create: jest.fn() } as never,
+    );
+
+    await service.upsertRecord(actor as never, {
+      employeeId: 'emp-1',
+      attendanceDate: '2026-12-30',
+      checkInAt: '2026-12-30T09:00:00.000Z',
+      checkOutAt: '2026-12-30T17:00:00.000Z',
+      status: 'wfh',
+      workMode: 'wfh',
+      notes: 'Approved WFH manual entry',
+    });
+
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeId: 'emp-1',
+        attendanceDate: '2026-12-30',
+        workedMinutes: 480,
+        status: 'wfh',
+        workMode: 'wfh',
+      }),
+    );
+  });
+
+  it('auto checks out open records at shift end in IST and guards late check-ins', async () => {
+    const updateNormal = jest.fn().mockResolvedValue(undefined);
+    const updateLate = jest.fn().mockResolvedValue(undefined);
+
+    const recordModel = {
+      findAll: jest.fn().mockResolvedValue([
+        {
+          id: 'rec-normal',
+          organizationId: 'org1',
+          attendanceDate: '2026-12-31',
+          checkInAt: new Date('2026-12-31T09:30:00+05:30'),
+          checkOutAt: null,
+          notes: 'Morning standup',
+          update: updateNormal,
+        },
+        {
+          id: 'rec-late',
+          organizationId: 'org1',
+          attendanceDate: '2026-12-31',
+          checkInAt: new Date('2026-12-31T19:00:00+05:30'),
+          checkOutAt: null,
+          notes: null,
+          update: updateLate,
+        },
+      ]),
+    };
+    const orgModel = {
+      findAll: jest.fn().mockResolvedValue([
+        {
+          id: 'org1',
+          workingHours: { start: '09:00', end: '18:00' },
+          timezone: 'Asia/Kolkata',
+        },
+      ]),
+    };
+
+    const service = new AttendanceService(
+      recordModel as never,
+      {} as never,
+      {} as never,
+      orgModel as never,
+      { transaction: jest.fn((cb) => cb({})) } as never,
+      { create: jest.fn() } as never,
+    );
+
+    const res = await service.autoCheckOutOpenRecords();
+    expect(res.autoCheckedOutCount).toBe(2);
+
+    // Normal check-in at 09:30 IST -> auto check-out at 18:00 IST = 510 minutes
+    expect(updateNormal).toHaveBeenCalledWith({
+      checkOutAt: new Date('2026-12-31T18:00:00+05:30'),
+      workedMinutes: 510,
+      notes: 'Morning standup | Auto checked-out at shift end',
+    });
+
+    // Late check-in at 19:00 IST (> 18:00 shift end) -> checkOutAt = checkInAt, workedMinutes = 0
+    expect(updateLate).toHaveBeenCalledWith({
+      checkOutAt: new Date('2026-12-31T19:00:00+05:30'),
+      workedMinutes: 0,
+      notes: 'Auto checked-out at shift end',
+    });
+  });
 });

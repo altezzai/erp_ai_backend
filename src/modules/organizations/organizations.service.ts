@@ -1,6 +1,10 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { extractOfficeGeofence, Organization } from './models/organization.model';
+import {
+  extractOfficeGeofence,
+  extractWeeklyTargetHours,
+  Organization,
+} from './models/organization.model';
 import { CreateOrganizationDto, UpdateOrganizationDto } from './dto/organization.dto';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
@@ -20,6 +24,7 @@ export class OrganizationsService {
     return {
       ...json,
       ...extractOfficeGeofence(org.settings),
+      defaultWeeklyTargetHours: extractWeeklyTargetHours(org.settings),
     };
   }
 
@@ -72,6 +77,7 @@ export class OrganizationsService {
       officeLongitude,
       officeRadiusMeters,
       officeLocationLabel,
+      defaultWeeklyTargetHours,
       settings: incomingSettings,
       ...restDto
     } = dto;
@@ -95,6 +101,9 @@ export class OrganizationsService {
     }
     if (officeLocationLabel !== undefined) {
       mergedSettings.officeLocationLabel = officeLocationLabel;
+    }
+    if (defaultWeeklyTargetHours !== undefined) {
+      mergedSettings.defaultWeeklyTargetHours = defaultWeeklyTargetHours;
     }
 
     await org.update({

@@ -58,6 +58,11 @@ export function extractOfficeGeofence(
   };
 }
 
+export function extractWeeklyTargetHours(settings?: Record<string, unknown> | null): number {
+  const raw = Number(settings?.defaultWeeklyTargetHours);
+  return Number.isFinite(raw) && raw >= 1 && raw <= 100 ? raw : 40;
+}
+
 @Table({
   tableName: 'organizations',
   underscored: true,
@@ -102,7 +107,7 @@ export class Organization extends Model<Organization> {
   @Column({ type: DataType.STRING(30), allowNull: true })
   postalCode: string | null;
 
-  @Default('UTC')
+  @Default('Asia/Kolkata')
   @Column({ type: DataType.STRING(80), allowNull: false })
   timezone: string;
 

@@ -1,16 +1,26 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { AttendanceService } from './attendance.service';
-import { CheckInDto } from './dto/attendance.dto';
+import { WeeklyTargetsService } from './weekly-targets.service';
+import {
+  CheckInDto,
+  UpdateAttendanceRecordDto,
+  UpdateDefaultWeeklyTargetDto,
+  UpsertAttendanceRecordDto,
+  UpsertWeeklyTargetOverrideDto,
+} from './dto/attendance.dto';
 
 @ApiTags('Attendance')
 @ApiBearerAuth()
 @Controller('attendance')
 export class AttendanceController {
-  constructor(private readonly service: AttendanceService) {}
+  constructor(
+    private readonly service: AttendanceService,
+    private readonly weeklyTargetsService: WeeklyTargetsService,
+  ) {}
 
   @Post('check-in')
   @ApiOperation({ summary: 'Employee server-timestamped check-in (with optional office geofencing)' })
@@ -53,6 +63,24 @@ export class AttendanceController {
     return this.service.getRecords(user, query);
   }
 
+  @Post('records')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Manually create or update an employee attendance record (Admin/HR)' })
+  upsertRecord(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpsertAttendanceRecordDto) {
+    return this.service.upsertRecord(user, dto);
+  }
+
+  @Patch('records/:id')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Edit/correct an employee attendance record (Admin/HR)' })
+  updateRecord(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateAttendanceRecordDto,
+  ) {
+    return this.service.updateRecord(user, id, dto);
+  }
+
   @Get('summary')
   @RequirePermissions('attendance.view')
   @ApiOperation({ summary: 'Get organization attendance summary dashboard for a date' })
@@ -90,5 +118,58 @@ export class AttendanceController {
     @Body('reviewNote') reviewNote?: string,
   ) {
     return this.service.reviewCorrection(user, id, 'rejected', reviewNote);
+  }
+
+  // --- Weekly Target Hours ---
+  @Get('weekly-targets/my')
+  @ApiOperation({ summary: 'Get authenticated employee weekly target hours progress' })
+  getMyWeeklyTarget(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('weekStart') weekStart?: string,
+  ) {
+    return this.weeklyTargetsService.getMyWeeklyTarget(user, weekStart);
+  }
+
+  @Get('weekly-targets')
+  @RequirePermissions('attendance.view')
+  @ApiOperation({ summary: 'Get organization weekly target hours progress (Admin/HR)' })
+  getWeeklyTargets(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query()
+    query: {
+      weekStart?: string;
+      departmentId?: string;
+      employeeId?: string;
+      status?: 'achieved' | 'pending';
+    },
+  ) {
+    return this.weeklyTargetsService.getWeeklyTargets(user, query);
+  }
+
+  @Put('weekly-targets/default')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Update organization default weekly target hours' })
+  updateDefaultWeeklyTarget(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateDefaultWeeklyTargetDto,
+  ) {
+    return this.weeklyTargetsService.updateDefaultWeeklyTarget(user, dto);
+  }
+
+  @Post('weekly-targets/overrides')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Upsert a week-specific target hours override (org-wide or per employee)' })
+  upsertWeeklyTargetOverride(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpsertWeeklyTargetOverrideDto,
+  ) {
+    return this.weeklyTargetsService.upsertOverride(user, dto);
+  }
+
+  @Delete('weekly-targets/overrides/:id')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Delete a week-specific target hours override' })
+  deleteWeeklyTargetOverride(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.weeklyTargetsService.deleteOverride(user, id);
   }
 }

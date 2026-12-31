@@ -13,7 +13,11 @@ import { Sequelize } from 'sequelize-typescript';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { randomUUID } from 'crypto';
-import { extractOfficeGeofence, Organization } from '../organizations/models/organization.model';
+import {
+  extractOfficeGeofence,
+  extractWeeklyTargetHours,
+  Organization,
+} from '../organizations/models/organization.model';
 import { User } from '../users/models/user.model';
 import { Role } from '../roles/models/role.model';
 import { UserRole } from '../roles/models/user-role.model';
@@ -153,6 +157,7 @@ export class AuthService {
             timezone: user.organization.timezone,
             currency: user.organization.currency,
             ...extractOfficeGeofence(user.organization.settings),
+            defaultWeeklyTargetHours: extractWeeklyTargetHours(user.organization.settings),
           }
         : null,
       roles: roles.map((r) => ({ id: r.id, name: r.name, slug: r.slug, isSuperAdmin: r.isSuperAdmin })),

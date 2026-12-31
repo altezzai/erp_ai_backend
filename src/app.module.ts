@@ -63,6 +63,7 @@ import { Timesheet } from './modules/timesheets/models/timesheet.model';
 // Level 4 Models
 import { AttendanceRecord } from './modules/attendance/models/attendance-record.model';
 import { AttendanceCorrectionRequest } from './modules/attendance/models/attendance-correction.model';
+import { WeeklyHourTarget } from './modules/attendance/models/weekly-hour-target.model';
 import { LeaveType } from './modules/leave-management/models/leave-type.model';
 import { EmployeeLeaveBalance } from './modules/leave-management/models/employee-leave-balance.model';
 import { LeaveRequest } from './modules/leave-management/models/leave-request.model';
@@ -215,6 +216,7 @@ export const ALL_MODELS = [
   // Level 4
   AttendanceRecord,
   AttendanceCorrectionRequest,
+  WeeklyHourTarget,
   LeaveType,
   EmployeeLeaveBalance,
   LeaveRequest,

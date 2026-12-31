@@ -266,4 +266,12 @@ export class UpdateOrganizationDto {
   @IsString()
   @MaxLength(150)
   officeLocationLabel?: string | null;
+
+  @ApiPropertyOptional({ default: 40, minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  defaultWeeklyTargetHours?: number;
 }
