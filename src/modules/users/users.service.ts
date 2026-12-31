@@ -1,12 +1,19 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
 import { User } from './models/user.model';
 import { Role } from '../roles/models/role.model';
+import { UserRole } from '../roles/models/user-role.model';
 import { Permission } from '../permissions/models/permission.model';
 import { Organization } from '../organizations/models/organization.model';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { buildPaginatedResult, normalizePagination, PaginationQueryDto } from '../../common/dto/pagination-query.dto';
+import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 
 @Injectable()
@@ -14,6 +21,10 @@ export class UsersService {
   constructor(
     @InjectModel(User)
     private readonly userModel: typeof User,
+    @InjectModel(Role)
+    private readonly roleModel: typeof Role,
+    @InjectModel(UserRole)
+    private readonly userRoleModel: typeof UserRole,
     private readonly activityLogsService: ActivityLogsService,
   ) {}
 
@@ -131,5 +142,83 @@ export class UsersService {
     const sanitized = user.toJSON() as unknown as Record<string, unknown>;
     delete sanitized.passwordHash;
     return sanitized;
+  }
+
+  async updateRoles(actor: AuthenticatedUser, targetUserId: string, roleIds: string[]) {
+    const hasAccess =
+      actor.isSuperAdmin ||
+      actor.permissions.includes('roles:assign') ||
+      actor.permissions.includes('users:edit');
+    if (!hasAccess) {
+      throw new ForbiddenException('Insufficient permissions. Required: roles:assign or users:edit');
+    }
+
+    const uniqueRoleIds = Array.from(new Set(roleIds));
+    if (uniqueRoleIds.length === 0) {
+      throw new BadRequestException('At least one role must be assigned');
+    }
+
+    const user = await this.userModel.findOne({
+      where: { id: targetUserId, organizationId: actor.organizationId },
+      include: [{ model: Role, attributes: ['id', 'name', 'slug', 'isSuperAdmin'] }],
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const roles = await this.roleModel.findAll({
+      where: { id: { [Op.in]: uniqueRoleIds }, organizationId: actor.organizationId },
+    });
+    if (roles.length !== uniqueRoleIds.length) {
+      throw new BadRequestException('One or more roles were not found in this organization');
+    }
+
+    const currentlySuperAdmin = (user.roles ?? []).some((r) => r.isSuperAdmin);
+    const nextIncludesSuperAdmin = roles.some((r) => r.isSuperAdmin);
+
+    if (targetUserId === actor.userId && currentlySuperAdmin && !nextIncludesSuperAdmin) {
+      throw new BadRequestException('You cannot remove your own Super Admin role');
+    }
+
+    if (!actor.isSuperAdmin && (currentlySuperAdmin || nextIncludesSuperAdmin)) {
+      throw new ForbiddenException('Only a Super Admin can assign or modify Super Admin roles');
+    }
+
+    const sequelize = this.userModel.sequelize!;
+    await sequelize.transaction(async (transaction) => {
+      await this.userRoleModel.destroy({
+        where: { organizationId: actor.organizationId, userId: user.id },
+        transaction,
+      });
+      await this.userRoleModel.bulkCreate(
+        roles.map(
+          (role) =>
+            ({
+              organizationId: actor.organizationId,
+              userId: user.id,
+              roleId: role.id,
+              createdBy: actor.userId,
+            }) as UserRole,
+        ),
+        { transaction },
+      );
+    });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'user',
+      entityId: user.id,
+      action: 'roles_updated',
+      summary: `Updated roles for ${user.email} to [${roles.map((r) => r.name).join(', ')}]`,
+    });
+
+    const updated = await this.userModel.findOne({
+      where: { id: user.id, organizationId: actor.organizationId },
+      attributes: { exclude: ['passwordHash'] },
+      include: [{ model: Role, attributes: ['id', 'name', 'slug', 'isSuperAdmin'] }],
+    });
+
+    return updated;
   }
 }

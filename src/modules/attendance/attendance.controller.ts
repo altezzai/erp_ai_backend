@@ -44,7 +44,7 @@ export class AttendanceController {
   }
 
   @Get('records')
-  @RequirePermissions('attendance.view')
+  @RequirePermissions('attendance.manage')
   @ApiOperation({ summary: 'List organization attendance check-in/check-out records with filters and pagination' })
   findRecords(
     @CurrentUser() user: AuthenticatedUser,
@@ -82,7 +82,7 @@ export class AttendanceController {
   }
 
   @Get('summary')
-  @RequirePermissions('attendance.view')
+  @RequirePermissions('attendance.manage')
   @ApiOperation({ summary: 'Get organization attendance summary dashboard for a date' })
   summary(@CurrentUser() user: AuthenticatedUser, @Query('date') date?: string) {
     return this.service.getOrganizationSummary(user, date);
@@ -131,7 +131,7 @@ export class AttendanceController {
   }
 
   @Get('weekly-targets')
-  @RequirePermissions('attendance.view')
+  @RequirePermissions('attendance.manage')
   @ApiOperation({ summary: 'Get organization weekly target hours progress (Admin/HR)' })
   getWeeklyTargets(
     @CurrentUser() user: AuthenticatedUser,

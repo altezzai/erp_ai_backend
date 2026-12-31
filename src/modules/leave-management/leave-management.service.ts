@@ -3,8 +3,10 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
@@ -14,7 +16,10 @@ import { LeaveRequest } from './models/leave-request.model';
 import { AttendanceRecord } from '../attendance/models/attendance-record.model';
 import { Employee } from '../employees/models/employee.model';
 import { Department } from '../departments/models/department.model';
+import { User } from '../users/models/user.model';
+import { Role } from '../roles/models/role.model';
 import { NotificationsService } from '../notifications/notifications.service';
+import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser } from '../../common/interfaces/auth-user.interface';
 import {
   AllocateLeaveBalancesDto,
@@ -25,15 +30,29 @@ import {
 
 @Injectable()
 export class LeaveManagementService {
+  private readonly logger = new Logger(LeaveManagementService.name);
+
   constructor(
     @InjectModel(LeaveType) private readonly leaveTypeModel: typeof LeaveType,
     @InjectModel(EmployeeLeaveBalance) private readonly balanceModel: typeof EmployeeLeaveBalance,
     @InjectModel(LeaveRequest) private readonly requestModel: typeof LeaveRequest,
     @InjectModel(AttendanceRecord) private readonly attendanceModel: typeof AttendanceRecord,
     @InjectModel(Employee) private readonly employeeModel: typeof Employee,
+    @InjectModel(User) private readonly userModel: typeof User,
     private readonly sequelize: Sequelize,
     private readonly notificationsService: NotificationsService,
+    private readonly mailService: MailService,
+    private readonly configService: ConfigService,
   ) {}
+
+  private getFrontendBaseUrl(): string {
+    const raw = this.configService.get<string>('FRONTEND_URL') ?? '';
+    const primary = raw
+      .split(',')
+      .map((u) => u.trim())
+      .find((u) => u.length > 0);
+    return primary ? primary.replace(/\/+$/, '') : '';
+  }
 
   findTypes(organizationId: string) {
     return this.leaveTypeModel.findAll({
@@ -457,6 +476,7 @@ export class LeaveManagementService {
   ) {
     const emp = await this.employeeModel.findOne({
       where: { organizationId: actor.organizationId, userId: actor.userId },
+      include: [{ model: Department, attributes: ['id', 'name'] }],
     });
     if (!emp) throw new BadRequestException('Employee profile required to apply for leave');
 
@@ -473,7 +493,7 @@ export class LeaveManagementService {
       );
     }
 
-    return this.requestModel.create({
+    const created = await this.requestModel.create({
       organizationId: actor.organizationId,
       employeeId: emp.id,
       leaveTypeId: dto.leaveTypeId,
@@ -484,6 +504,60 @@ export class LeaveManagementService {
       reason: dto.reason.trim(),
       status: 'pending',
     } as LeaveRequest);
+
+    // Notify Super Admins / Org Admins / HR Admins by email (never fail submission if mail fails)
+    try {
+      const adminUsers = await this.userModel.findAll({
+        where: { organizationId: actor.organizationId, status: 'active' },
+        attributes: ['id', 'email', 'firstName', 'lastName'],
+        include: [
+          {
+            model: Role,
+            where: {
+              status: 'active',
+              [Op.or]: [{ isSuperAdmin: true }, { slug: { [Op.in]: ['org_admin', 'hr_admin'] } }],
+            },
+            attributes: ['id', 'slug', 'isSuperAdmin'],
+            required: true,
+          },
+        ],
+      });
+
+      const requesterEmail = (actor.email || emp.email || '').toLowerCase().trim();
+      const seenEmails = new Set<string>();
+      const reviewUrl = `${this.getFrontendBaseUrl()}/attendance?tab=leave`;
+      const employeeName = `${emp.firstName} ${emp.lastName}`.trim() || emp.email;
+      const leaveTypeName = bal.leaveType?.name ?? 'Leave';
+
+      for (const admin of adminUsers) {
+        const email = admin.email?.toLowerCase().trim();
+        if (!email || admin.id === actor.userId || email === requesterEmail || seenEmails.has(email)) {
+          continue;
+        }
+        seenEmails.add(email);
+        const recipientName = `${admin.firstName ?? ''} ${admin.lastName ?? ''}`.trim() || undefined;
+        await this.mailService.sendLeaveRequestSubmittedEmail({
+          to: email,
+          recipientName,
+          employeeName,
+          employeeCode: emp.employeeCode,
+          departmentName: emp.department?.name ?? null,
+          leaveTypeName,
+          startDate: dto.startDate,
+          endDate: dto.endDate,
+          totalDays,
+          isHalfDay: dto.isHalfDay ?? false,
+          reason: dto.reason.trim(),
+          reviewUrl,
+        });
+      }
+    } catch (err) {
+      this.logger.error(
+        `Failed to send leave request notification emails: ${(err as Error).message}`,
+      );
+    }
+
+    return created;
   }
 
   async cancel(actor: AuthenticatedUser, id: string) {
@@ -579,6 +653,38 @@ export class LeaveManagementService {
         type: decision === 'approved' ? 'success' : 'warning',
         link: '/leave',
       });
+    }
+
+    if (req.employee?.email) {
+      try {
+        const reviewer = await this.userModel.findByPk(actor.userId, {
+          attributes: ['id', 'firstName', 'lastName', 'email'],
+        });
+        const reviewerName = reviewer
+          ? `${reviewer.firstName ?? ''} ${reviewer.lastName ?? ''}`.trim() || reviewer.email
+          : actor.email;
+        const employeeName =
+          `${req.employee.firstName ?? ''} ${req.employee.lastName ?? ''}`.trim() ||
+          req.employee.email;
+
+        await this.mailService.sendLeaveDecisionEmail({
+          to: req.employee.email,
+          employeeName,
+          leaveTypeName: req.leaveType?.name ?? 'Leave',
+          startDate: req.startDate,
+          endDate: req.endDate,
+          totalDays: req.totalDays,
+          isHalfDay: req.isHalfDay,
+          decision,
+          reviewerName,
+          reviewNote: reviewNote ?? null,
+          portalUrl: `${this.getFrontendBaseUrl()}/attendance?tab=leave`,
+        });
+      } catch (err) {
+        this.logger.error(
+          `Failed to send leave decision email to ${req.employee.email}: ${(err as Error).message}`,
+        );
+      }
     }
 
     return req;

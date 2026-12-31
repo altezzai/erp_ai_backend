@@ -41,6 +41,9 @@ describe('Level 4 Intelligence, Attendance, Leave, Workload & Automation', () =>
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
     );
     expect(svc.calculateLeaveDays('2026-05-01', '2026-05-03', false)).toBe(3);
     expect(svc.calculateLeaveDays('2026-05-01', '2026-05-01', true)).toBe(0.5);

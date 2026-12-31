@@ -5,6 +5,8 @@ import { EmployeeLeaveBalance } from './models/employee-leave-balance.model';
 import { LeaveRequest } from './models/leave-request.model';
 import { AttendanceRecord } from '../attendance/models/attendance-record.model';
 import { Employee } from '../employees/models/employee.model';
+import { User } from '../users/models/user.model';
+import { Role } from '../roles/models/role.model';
 import { LeaveManagementService } from './leave-management.service';
 import { LeaveManagementController } from './leave-management.controller';
 
@@ -16,6 +18,8 @@ import { LeaveManagementController } from './leave-management.controller';
       LeaveRequest,
       AttendanceRecord,
       Employee,
+      User,
+      Role,
     ]),
   ],
   controllers: [LeaveManagementController],
