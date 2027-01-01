@@ -24,7 +24,7 @@ export class UploadsService {
   saveFile(
     file: Express.Multer.File,
     organizationId: string,
-    subFolder: 'logos' | 'avatars' | 'documents',
+    subFolder: 'logos' | 'avatars' | 'documents' | 'signatures',
     allowedMimePrefixes: string[] = ['image/', 'application/pdf', 'text/csv'],
   ) {
     if (!file) {

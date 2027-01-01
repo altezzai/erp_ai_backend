@@ -49,6 +49,9 @@ export class Customer extends Model<Customer> {
   @Column({ type: DataType.TEXT, allowNull: true })
   billingAddress: string | null;
 
+  @Column({ type: DataType.STRING(32), allowNull: true })
+  gstin: string | null;
+
   @Column({ type: DataType.STRING(80), allowNull: true })
   taxId: string | null;
 

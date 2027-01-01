@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -29,6 +29,12 @@ export class BillingController {
     return this.service.createInvoice(user, dto);
   }
 
+  @Get('invoices/trash')
+  @RequirePermissions('finance.manage')
+  trash(@CurrentUser() user: RequestUser) {
+    return this.service.findTrashInvoices(user);
+  }
+
   @Get('invoices/:id')
   @RequirePermissions('finance.view')
   getOne(@CurrentUser() user: RequestUser, @Param('id') id: string) {
@@ -39,6 +45,24 @@ export class BillingController {
   @RequirePermissions('finance.manage')
   update(@CurrentUser() user: RequestUser, @Param('id') id: string, @Body() dto: Record<string, any>) {
     return this.service.updateInvoice(user, id, dto);
+  }
+
+  @Delete('invoices/:id')
+  @RequirePermissions('finance.manage')
+  remove(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.deleteInvoice(user, id);
+  }
+
+  @Post('invoices/:id/restore')
+  @RequirePermissions('finance.manage')
+  restore(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.restoreInvoice(user, id);
+  }
+
+  @Delete('invoices/:id/permanent')
+  @RequirePermissions('finance.manage')
+  permanentDelete(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.permanentDeleteInvoice(user, id);
   }
 
   @Post('invoices/:id/payments')

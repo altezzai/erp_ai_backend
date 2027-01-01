@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
@@ -75,6 +75,11 @@ export class CrmController {
     return this.service.createCustomer(user, dto);
   }
 
+  @Get('customers/trash')
+  trashCustomers(@CurrentUser() user: RequestUser) {
+    return this.service.findTrashCustomers(user);
+  }
+
   @Get('customers/:id')
   @RequirePermissions('crm.view')
   getCustomer(@CurrentUser() user: RequestUser, @Param('id') id: string) {
@@ -85,5 +90,20 @@ export class CrmController {
   @RequirePermissions('crm.manage')
   updateCustomer(@CurrentUser() user: RequestUser, @Param('id') id: string, @Body() dto: Record<string, any>) {
     return this.service.updateCustomer(user, id, dto);
+  }
+
+  @Delete('customers/:id')
+  deleteCustomer(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.deleteCustomer(user, id);
+  }
+
+  @Post('customers/:id/restore')
+  restoreCustomer(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.restoreCustomer(user, id);
+  }
+
+  @Delete('customers/:id/permanent')
+  permanentDeleteCustomer(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.permanentDeleteCustomer(user, id);
   }
 }

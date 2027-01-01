@@ -143,4 +143,28 @@ export class OrganizationsService {
 
     return { logoUrl: saved.url, organization: this.formatOrganization(org) };
   }
+
+  async uploadSignature(actor: AuthenticatedUser, file: Express.Multer.File) {
+    const org = await this.organizationModel.findByPk(actor.organizationId);
+    if (!org) {
+      throw new NotFoundException('Organization not found');
+    }
+    const saved = this.uploadsService.saveFile(file, actor.organizationId, 'signatures', [
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+    ]);
+    await org.update({ signatureUrl: saved.url, updatedBy: actor.userId });
+
+    await this.activityLogsService.log({
+      organizationId: actor.organizationId,
+      actorUserId: actor.userId,
+      entityType: 'organization',
+      entityId: org.id,
+      action: 'signature_updated',
+      summary: 'Updated organization authorised signatory signature',
+    });
+
+    return { signatureUrl: saved.url, organization: this.formatOrganization(org) };
+  }
 }

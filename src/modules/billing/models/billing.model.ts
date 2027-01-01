@@ -10,12 +10,13 @@ import {
   HasMany,
   CreatedAt,
   UpdatedAt,
+  DeletedAt,
 } from 'sequelize-typescript';
 import { Organization } from '../../organizations/models/organization.model';
 import { Customer } from '../../crm/models/crm.model';
 import { Project } from '../../projects/models/project.model';
 
-@Table({ tableName: 'invoices', underscored: true })
+@Table({ tableName: 'invoices', underscored: true, paranoid: true })
 export class Invoice extends Model<Invoice> {
   @PrimaryKey
   @Default(DataType.UUIDV4)
@@ -25,6 +26,9 @@ export class Invoice extends Model<Invoice> {
   @ForeignKey(() => Organization)
   @Column({ type: DataType.UUID, allowNull: false })
   organizationId: string;
+
+  @BelongsTo(() => Organization)
+  organization: Organization;
 
   @ForeignKey(() => Customer)
   @Column({ type: DataType.UUID, allowNull: false })
@@ -40,6 +44,9 @@ export class Invoice extends Model<Invoice> {
   @BelongsTo(() => Project)
   project: Project | null;
 
+  @Column({ type: DataType.STRING(200), allowNull: true })
+  projectName: string | null;
+
   @Column({ type: DataType.STRING(60), allowNull: false })
   invoiceNumber: string;
 
@@ -49,9 +56,20 @@ export class Invoice extends Model<Invoice> {
   @Column({ type: DataType.DATEONLY, allowNull: false })
   dueDate: string;
 
-  @Default('USD')
+  @Default('INR')
   @Column({ type: DataType.STRING(10), allowNull: false })
   currency: string;
+
+  @Default('IGST')
+  @Column({
+    type: DataType.ENUM('IGST', 'CGST_SGST', 'NONE'),
+    allowNull: false,
+  })
+  taxType: 'IGST' | 'CGST_SGST' | 'NONE';
+
+  @Default(18)
+  @Column({ type: DataType.DECIMAL(6, 2), allowNull: false })
+  taxRate: number;
 
   @Default(0)
   @Column({ type: DataType.DECIMAL(14, 2), allowNull: false })
@@ -94,6 +112,13 @@ export class Invoice extends Model<Invoice> {
   @Column({ type: DataType.TEXT, allowNull: true })
   notes: string | null;
 
+  @Column({ type: DataType.TEXT, allowNull: true })
+  termsAndConditions: string | null;
+
+  @Default(true)
+  @Column({ type: DataType.BOOLEAN, allowNull: false })
+  includeSignature: boolean;
+
   @HasMany(() => InvoiceItem)
   items: InvoiceItem[];
 
@@ -111,6 +136,9 @@ export class Invoice extends Model<Invoice> {
 
   @UpdatedAt
   updatedAt: Date;
+
+  @DeletedAt
+  deletedAt: Date | null;
 }
 
 @Table({ tableName: 'invoice_items', underscored: true })
@@ -130,6 +158,9 @@ export class InvoiceItem extends Model<InvoiceItem> {
 
   @Column({ type: DataType.STRING(255), allowNull: false })
   description: string;
+
+  @Column({ type: DataType.STRING(32), allowNull: true })
+  hsnCode: string | null;
 
   @Default(1)
   @Column({ type: DataType.DECIMAL(12, 2), allowNull: false })

@@ -83,8 +83,17 @@ export class Organization extends Model<Organization> {
   @Column({ type: DataType.STRING(500), allowNull: true })
   logoUrl: string | null;
 
+  @Column({ type: DataType.STRING(500), allowNull: true })
+  signatureUrl: string | null;
+
   @Column({ type: DataType.STRING(150), allowNull: true })
   email: string | null;
+
+  @Column({ type: DataType.STRING(255), allowNull: true })
+  billingEmail: string | null;
+
+  @Column({ type: DataType.STRING(32), allowNull: true })
+  gstin: string | null;
 
   @Column({ type: DataType.STRING(40), allowNull: true })
   phone: string | null;

@@ -13,6 +13,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -274,4 +275,18 @@ export class UpdateOrganizationDto {
   @Min(1)
   @Max(100)
   defaultWeeklyTargetHours?: number;
+
+  @ApiPropertyOptional({ nullable: true, example: '29ABCDE1234F1Z5' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsString()
+  @MaxLength(32)
+  gstin?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 'billing@altezzai.com' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsEmail()
+  @MaxLength(255)
+  billingEmail?: string | null;
 }

@@ -53,4 +53,21 @@ export class OrganizationsController {
   ) {
     return this.organizationsService.uploadLogo(user, file);
   }
+
+  @Post('current/signature')
+  @RequirePermissions('organization:edit')
+  @ApiOperation({ summary: 'Upload and update current organization authorised signatory signature (PNG/JPG/WebP up to 5MB)' })
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 5 * 1024 * 1024 },
+    }),
+  )
+  uploadSignature(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.organizationsService.uploadSignature(user, file);
+  }
 }

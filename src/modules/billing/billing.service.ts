@@ -1,8 +1,10 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { Op } from 'sequelize';
 import { CreditNote, Invoice, InvoiceItem, InvoicePayment } from './models/billing.model';
 import { Customer } from '../crm/models/crm.model';
 import { Project } from '../projects/models/project.model';
+import { Organization } from '../organizations/models/organization.model';
 import { AuditGovernanceService } from '../audit-governance/audit-governance.service';
 import { RequestUser } from '../../common/interfaces/request-user.interface';
 
@@ -18,34 +20,63 @@ export class BillingService {
     private readonly auditService: AuditGovernanceService,
   ) {}
 
-  listInvoices(user: RequestUser) {
-    return this.invoiceModel.findAll({
+  private getInvoiceIncludes() {
+    return [
+      {
+        model: Customer,
+        attributes: ['id', 'name', 'code', 'email', 'phone', 'billingAddress', 'gstin', 'taxId'],
+      },
+      { model: Project, attributes: ['id', 'name', 'projectKey'] },
+      {
+        model: Organization,
+        attributes: [
+          'id',
+          'name',
+          'address',
+          'city',
+          'state',
+          'postalCode',
+          'phone',
+          'email',
+          'billingEmail',
+          'gstin',
+          'logoUrl',
+          'signatureUrl',
+        ],
+      },
+      { model: InvoiceItem },
+      { model: InvoicePayment },
+    ];
+  }
+
+  private formatInvoice(inv: Invoice, extra?: Record<string, unknown>) {
+    const json = inv.toJSON() as unknown as Record<string, unknown>;
+    return {
+      ...json,
+      invoiceDate: inv.issueDate,
+      ...(extra ?? {}),
+    };
+  }
+
+  async listInvoices(user: RequestUser) {
+    const rows = await this.invoiceModel.findAll({
       where: { organizationId: user.organizationId },
-      include: [
-        { model: Customer, attributes: ['id', 'name', 'code'] },
-        { model: Project, attributes: ['id', 'name', 'projectKey'] },
-        { model: InvoiceItem },
-        { model: InvoicePayment },
-      ],
+      include: this.getInvoiceIncludes(),
       order: [['createdAt', 'DESC']],
     });
+    return rows.map((inv) => this.formatInvoice(inv));
   }
 
   async getInvoice(user: RequestUser, id: string) {
     const inv = await this.invoiceModel.findOne({
       where: { id, organizationId: user.organizationId },
-      include: [
-        { model: Customer, attributes: ['id', 'name', 'code', 'email', 'billingAddress'] },
-        { model: Project, attributes: ['id', 'name', 'projectKey'] },
-        { model: InvoiceItem },
-        { model: InvoicePayment },
-      ],
+      include: this.getInvoiceIncludes(),
     });
     if (!inv) throw new NotFoundException('Invoice not found');
     const creditNotes = await this.creditNoteModel.findAll({
       where: { organizationId: user.organizationId, invoiceId: inv.id },
     });
-    return { ...inv.toJSON(), creditNotes };
+    return this.formatInvoice(inv, { creditNotes });
   }
 
   async createInvoice(user: RequestUser, dto: Record<string, any>) {
@@ -59,21 +90,33 @@ export class BillingService {
     });
     if (existing) throw new BadRequestException(`Invoice number ${invoiceNumber} already exists`);
 
+    const rawTaxType = String(dto.taxType || 'IGST').toUpperCase();
+    const taxType: 'IGST' | 'CGST_SGST' | 'NONE' =
+      rawTaxType === 'CGST_SGST' || rawTaxType === 'NONE' ? rawTaxType : 'IGST';
+    const invoiceTaxRate =
+      taxType === 'NONE'
+        ? 0
+        : roundMoney(Math.max(0, Number(dto.taxRate !== undefined ? dto.taxRate : 18)));
+
     let subtotal = 0;
     let taxAmount = 0;
     const computedItems = dto.items.map((item: any) => {
       const qty = Math.max(0.01, Number(item.quantity || 1));
       const unitPrice = Math.max(0, Number(item.unitPrice || 0));
-      const taxRate = Math.max(0, Number(item.taxRate || 0));
+      const itemTaxRate =
+        taxType === 'NONE'
+          ? 0
+          : Math.max(0, Number(item.taxRate !== undefined ? item.taxRate : invoiceTaxRate));
       const lineSub = roundMoney(qty * unitPrice);
-      const lineTax = roundMoney(lineSub * (taxRate / 100));
+      const lineTax = roundMoney(lineSub * (itemTaxRate / 100));
       subtotal += lineSub;
       taxAmount += lineTax;
       return {
         description: String(item.description || 'Service Item').trim(),
+        hsnCode: item.hsnCode ? String(item.hsnCode).trim() : null,
         quantity: qty,
         unitPrice: roundMoney(unitPrice),
-        taxRate: roundMoney(taxRate),
+        taxRate: roundMoney(itemTaxRate),
         lineTotal: roundMoney(lineSub + lineTax),
       };
     });
@@ -83,15 +126,20 @@ export class BillingService {
     const discountAmount = roundMoney(Math.max(0, Number(dto.discountAmount || 0)));
     const totalAmount = roundMoney(Math.max(0, subtotal + taxAmount - discountAmount));
     const finalize = Boolean(dto.finalize || dto.status === 'sent');
+    const resolvedIssueDate =
+      dto.invoiceDate || dto.issueDate || new Date().toISOString().slice(0, 10);
 
     const invoice = await this.invoiceModel.create({
       organizationId: user.organizationId,
       customerId: dto.customerId,
       projectId: dto.projectId || null,
+      projectName: dto.projectName ? String(dto.projectName).trim() : null,
       invoiceNumber,
-      issueDate: dto.issueDate || new Date().toISOString().slice(0, 10),
+      issueDate: resolvedIssueDate,
       dueDate: dto.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-      currency: dto.currency || 'USD',
+      currency: dto.currency || 'INR',
+      taxType,
+      taxRate: invoiceTaxRate,
       subtotal,
       taxAmount,
       discountAmount,
@@ -102,6 +150,8 @@ export class BillingService {
       isFinalized: finalize,
       paymentTerms: dto.paymentTerms || 'Net 30',
       notes: dto.notes || null,
+      termsAndConditions: dto.termsAndConditions || null,
+      includeSignature: dto.includeSignature !== undefined ? Boolean(dto.includeSignature) : true,
       createdBy: user.userId,
       updatedBy: user.userId,
     } as unknown as Invoice);
@@ -130,21 +180,238 @@ export class BillingService {
   async updateInvoice(user: RequestUser, id: string, dto: Record<string, any>) {
     const invoice = await this.invoiceModel.findOne({ where: { id, organizationId: user.organizationId } });
     if (!invoice) throw new NotFoundException('Invoice not found');
-    if (invoice.isFinalized) {
-      throw new ForbiddenException(
-        'Finalized invoices cannot be modified directly. Issue a credit note for adjustments.',
-      );
+    if (invoice.status === 'paid') {
+      throw new BadRequestException('Paid invoices cannot be edited.');
     }
+
+    const rawTaxType = String(dto.taxType ?? invoice.taxType ?? 'IGST').toUpperCase();
+    const taxType: 'IGST' | 'CGST_SGST' | 'NONE' =
+      rawTaxType === 'CGST_SGST' || rawTaxType === 'NONE' ? rawTaxType : 'IGST';
+    const invoiceTaxRate =
+      taxType === 'NONE'
+        ? 0
+        : roundMoney(
+            Math.max(0, Number(dto.taxRate !== undefined ? dto.taxRate : invoice.taxRate ?? 18)),
+          );
+    const discountAmount = roundMoney(
+      Math.max(
+        0,
+        Number(dto.discountAmount !== undefined ? dto.discountAmount : invoice.discountAmount ?? 0),
+      ),
+    );
     const finalize = Boolean(dto.finalize || dto.status === 'sent');
-    await invoice.update({
-      dueDate: dto.dueDate ?? invoice.dueDate,
-      paymentTerms: dto.paymentTerms !== undefined ? dto.paymentTerms : invoice.paymentTerms,
-      notes: dto.notes !== undefined ? dto.notes : invoice.notes,
-      status: finalize ? 'sent' : dto.status ?? invoice.status,
-      isFinalized: finalize || invoice.isFinalized,
-      updatedBy: user.userId,
+    const nextIssueDate = dto.invoiceDate ?? dto.issueDate ?? invoice.issueDate;
+
+    const runInTransaction = async (cb: (transaction?: any) => Promise<void>) => {
+      if (this.invoiceModel.sequelize) {
+        await this.invoiceModel.sequelize.transaction(async (transaction) => cb(transaction));
+      } else {
+        await cb(undefined);
+      }
+    };
+
+    await runInTransaction(async (transaction) => {
+      let subtotal = roundMoney(Number(invoice.subtotal || 0));
+      let taxAmount = roundMoney(Number(invoice.taxAmount || 0));
+
+      if (Array.isArray(dto.items)) {
+        if (dto.items.length === 0) {
+          throw new BadRequestException('At least one invoice item is required');
+        }
+        subtotal = 0;
+        taxAmount = 0;
+        const computedItems = dto.items.map((item: any) => {
+          const qty = Math.max(0.01, Number(item.quantity || 1));
+          const unitPrice = Math.max(0, Number(item.unitPrice || 0));
+          const itemTaxRate =
+            taxType === 'NONE'
+              ? 0
+              : Math.max(0, Number(item.taxRate !== undefined ? item.taxRate : invoiceTaxRate));
+          const lineSub = roundMoney(qty * unitPrice);
+          const lineTax = roundMoney(lineSub * (itemTaxRate / 100));
+          subtotal += lineSub;
+          taxAmount += lineTax;
+          return {
+            description: String(item.description || 'Service Item').trim(),
+            hsnCode: item.hsnCode ? String(item.hsnCode).trim() : null,
+            quantity: qty,
+            unitPrice: roundMoney(unitPrice),
+            taxRate: roundMoney(itemTaxRate),
+            lineTotal: roundMoney(lineSub + lineTax),
+          };
+        });
+        subtotal = roundMoney(subtotal);
+        taxAmount = roundMoney(taxAmount);
+
+        await this.itemModel.destroy({
+          where: { organizationId: user.organizationId, invoiceId: invoice.id },
+          transaction,
+        });
+
+        for (const item of computedItems) {
+          await this.itemModel.create(
+            {
+              organizationId: user.organizationId,
+              invoiceId: invoice.id,
+              ...item,
+              createdBy: user.userId,
+              updatedBy: user.userId,
+            } as unknown as InvoiceItem,
+            { transaction },
+          );
+        }
+      } else if (dto.taxType !== undefined || dto.taxRate !== undefined) {
+        taxAmount = taxType === 'NONE' ? 0 : roundMoney(subtotal * (invoiceTaxRate / 100));
+      }
+
+      const totalAmount = roundMoney(Math.max(0, subtotal + taxAmount - discountAmount));
+      const paidAmount = roundMoney(Number(invoice.paidAmount || 0));
+      const balanceDue = roundMoney(Math.max(0, totalAmount - paidAmount));
+
+      await invoice.update(
+        {
+          customerId: dto.customerId ?? invoice.customerId,
+          projectId: dto.projectId !== undefined ? dto.projectId : invoice.projectId,
+          projectName: dto.projectName !== undefined ? dto.projectName : invoice.projectName,
+          invoiceNumber: dto.invoiceNumber ?? invoice.invoiceNumber,
+          issueDate: nextIssueDate,
+          dueDate: dto.dueDate ?? invoice.dueDate,
+          currency: dto.currency ?? invoice.currency,
+          taxType,
+          taxRate: invoiceTaxRate,
+          subtotal,
+          taxAmount,
+          discountAmount,
+          totalAmount,
+          balanceDue,
+          paymentTerms: dto.paymentTerms !== undefined ? dto.paymentTerms : invoice.paymentTerms,
+          notes: dto.notes !== undefined ? dto.notes : invoice.notes,
+          termsAndConditions:
+            dto.termsAndConditions !== undefined
+              ? dto.termsAndConditions
+              : invoice.termsAndConditions,
+          includeSignature:
+            dto.includeSignature !== undefined
+              ? Boolean(dto.includeSignature)
+              : invoice.includeSignature,
+          status: finalize ? 'sent' : dto.status ?? invoice.status,
+          isFinalized: finalize || invoice.isFinalized,
+          updatedBy: user.userId,
+        },
+        { transaction },
+      );
     });
-    return invoice;
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'invoice.updated',
+      entityType: 'invoice',
+      entityId: invoice.id,
+      summary: `Updated invoice ${invoice.invoiceNumber}`,
+    });
+
+    return this.getInvoice(user, invoice.id);
+  }
+
+  async deleteInvoice(user: RequestUser, id: string) {
+    const invoice = await this.invoiceModel.findOne({
+      where: { id, organizationId: user.organizationId },
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    if (invoice.status === 'paid') {
+      throw new BadRequestException('Paid invoices cannot be deleted.');
+    }
+
+    await invoice.destroy();
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'invoice.deleted',
+      entityType: 'invoice',
+      entityId: invoice.id,
+      summary: `Moved invoice ${invoice.invoiceNumber} to Trash`,
+    });
+
+    return { deleted: true, id: invoice.id };
+  }
+
+  async findTrashInvoices(user: RequestUser) {
+    return this.invoiceModel.findAll({
+      where: { organizationId: user.organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: ['id', 'invoiceNumber', 'totalAmount', 'status', 'dueDate', 'deletedAt'],
+      include: [{ model: Customer, attributes: ['id', 'name'], paranoid: false }],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restoreInvoice(user: RequestUser, id: string) {
+    const invoice = await this.invoiceModel.findOne({
+      where: { id, organizationId: user.organizationId },
+      paranoid: false,
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    if (!invoice.deletedAt) {
+      throw new BadRequestException('Invoice is not in Trash');
+    }
+
+    await invoice.restore();
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'invoice.restored',
+      entityType: 'invoice',
+      entityId: invoice.id,
+      summary: `Restored invoice ${invoice.invoiceNumber} from Trash`,
+    });
+
+    return this.getInvoice(user, invoice.id);
+  }
+
+  async permanentDeleteInvoice(user: RequestUser, id: string) {
+    const invoice = await this.invoiceModel.findOne({
+      where: { id, organizationId: user.organizationId },
+      paranoid: false,
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+
+    const runInTransaction = async (cb: (transaction?: any) => Promise<void>) => {
+      if (this.invoiceModel.sequelize) {
+        await this.invoiceModel.sequelize.transaction(async (transaction) => cb(transaction));
+      } else {
+        await cb(undefined);
+      }
+    };
+
+    await runInTransaction(async (transaction) => {
+      await this.itemModel.destroy({
+        where: { organizationId: user.organizationId, invoiceId: invoice.id },
+        transaction,
+      });
+      await this.paymentModel.destroy({
+        where: { organizationId: user.organizationId, invoiceId: invoice.id },
+        transaction,
+      });
+      await this.creditNoteModel.destroy({
+        where: { organizationId: user.organizationId, invoiceId: invoice.id },
+        transaction,
+      });
+      await invoice.destroy({ force: true, transaction });
+    });
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'invoice.permanently_deleted',
+      entityType: 'invoice',
+      entityId: invoice.id,
+      summary: `Permanently deleted invoice ${invoice.invoiceNumber}`,
+    });
+
+    return { permanentlyDeleted: true, id: invoice.id };
   }
 
   async recordPayment(

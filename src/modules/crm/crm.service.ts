@@ -1,5 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { Op } from 'sequelize';
 import { Customer, CrmLead, CrmOpportunity } from './models/crm.model';
 import { Employee } from '../employees/models/employee.model';
 import { Project } from '../projects/models/project.model';
@@ -52,6 +58,7 @@ export class CrmService {
       phone: dto.phone || null,
       website: dto.website || null,
       billingAddress: dto.billingAddress || null,
+      gstin: dto.gstin ? String(dto.gstin).trim().toUpperCase() : null,
       taxId: dto.taxId || null,
       contacts: Array.isArray(dto.contacts) ? dto.contacts : [],
       accountManagerId: dto.accountManagerId || user.employeeId || null,
@@ -96,6 +103,12 @@ export class CrmService {
       phone: dto.phone !== undefined ? dto.phone : customer.phone,
       website: dto.website !== undefined ? dto.website : customer.website,
       billingAddress: dto.billingAddress !== undefined ? dto.billingAddress : customer.billingAddress,
+      gstin:
+        dto.gstin !== undefined
+          ? dto.gstin
+            ? String(dto.gstin).trim().toUpperCase()
+            : null
+          : customer.gstin,
       taxId: dto.taxId !== undefined ? dto.taxId : customer.taxId,
       contacts: dto.contacts ?? customer.contacts,
       accountManagerId: dto.accountManagerId !== undefined ? dto.accountManagerId : customer.accountManagerId,
@@ -104,6 +117,163 @@ export class CrmService {
       updatedBy: user.userId,
     });
     return customer;
+  }
+
+  private assertCanManageCustomers(user: RequestUser) {
+    const allowed =
+      user.isSuperAdmin ||
+      (user.permissions ?? []).includes('crm.manage') ||
+      (user.permissions ?? []).includes('finance.manage');
+    if (!allowed) {
+      throw new ForbiddenException('Insufficient permissions. Required: crm.manage or finance.manage');
+    }
+  }
+
+  async deleteCustomer(user: RequestUser, id: string) {
+    this.assertCanManageCustomers(user);
+    const customer = await this.customerModel.findOne({
+      where: { id, organizationId: user.organizationId },
+    });
+    if (!customer) throw new NotFoundException('Customer not found');
+
+    await customer.destroy();
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'customer.deleted',
+      entityType: 'customer',
+      entityId: customer.id,
+      summary: `Moved customer ${customer.name} (${customer.code}) to Trash`,
+    });
+
+    return { deleted: true, id: customer.id };
+  }
+
+  async findTrashCustomers(user: RequestUser) {
+    this.assertCanManageCustomers(user);
+    return this.customerModel.findAll({
+      where: { organizationId: user.organizationId, deletedAt: { [Op.ne]: null } },
+      paranoid: false,
+      attributes: ['id', 'name', 'code', 'gstin', 'email', 'phone', 'billingAddress', 'deletedAt'],
+      order: [['deletedAt', 'DESC']],
+    });
+  }
+
+  async restoreCustomer(user: RequestUser, id: string) {
+    this.assertCanManageCustomers(user);
+    const customer = await this.customerModel.findOne({
+      where: { id, organizationId: user.organizationId },
+      paranoid: false,
+    });
+    if (!customer) throw new NotFoundException('Customer not found');
+    if (!customer.deletedAt) {
+      throw new BadRequestException('Customer is not in Trash');
+    }
+
+    await customer.restore();
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'customer.restored',
+      entityType: 'customer',
+      entityId: customer.id,
+      summary: `Restored customer ${customer.name} (${customer.code}) from Trash`,
+    });
+
+    return customer;
+  }
+
+  async permanentDeleteCustomer(user: RequestUser, id: string) {
+    this.assertCanManageCustomers(user);
+    const customer = await this.customerModel.findOne({
+      where: { id, organizationId: user.organizationId },
+      paranoid: false,
+    });
+    if (!customer) throw new NotFoundException('Customer not found');
+
+    const sequelize = this.customerModel.sequelize!;
+    const [[row]] = (await sequelize.query(
+      'SELECT COUNT(*) AS cnt FROM invoices WHERE organization_id = :orgId AND customer_id = :customerId AND deleted_at IS NULL',
+      { replacements: { orgId: user.organizationId, customerId: customer.id } },
+    )) as unknown as [Array<{ cnt: number | string }>];
+
+    const activeInvoiceCount = Number(row?.cnt || 0);
+    if (activeInvoiceCount > 0) {
+      throw new BadRequestException(
+        `Cannot permanently delete customer "${customer.name}" while they still have ${activeInvoiceCount} active invoice(s). Delete those invoices first.`,
+      );
+    }
+
+    await sequelize.transaction(async (transaction) => {
+      const replacements = { orgId: user.organizationId, customerId: customer.id };
+
+      // Clean up any trashed invoices and their children
+      await sequelize.query(
+        'DELETE FROM invoice_items WHERE invoice_id IN (SELECT id FROM invoices WHERE organization_id = :orgId AND customer_id = :customerId)',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'DELETE FROM invoice_payments WHERE invoice_id IN (SELECT id FROM invoices WHERE organization_id = :orgId AND customer_id = :customerId)',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'DELETE FROM credit_notes WHERE invoice_id IN (SELECT id FROM invoices WHERE organization_id = :orgId AND customer_id = :customerId)',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'DELETE FROM invoices WHERE organization_id = :orgId AND customer_id = :customerId',
+        { replacements, transaction },
+      );
+
+      // Clean up or unlink other customer FKs
+      await sequelize.query(
+        'DELETE FROM client_project_access WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'DELETE FROM client_deliverable_approvals WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'DELETE FROM client_support_requests WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query('DELETE FROM contracts WHERE customer_id = :customerId', {
+        replacements,
+        transaction,
+      });
+      await sequelize.query(
+        'UPDATE crm_leads SET converted_customer_id = NULL WHERE converted_customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE crm_opportunities SET customer_id = NULL WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE projects SET customer_id = NULL WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+      await sequelize.query(
+        'UPDATE enterprise_documents SET customer_id = NULL WHERE customer_id = :customerId',
+        { replacements, transaction },
+      );
+
+      await customer.destroy({ force: true, transaction });
+    });
+
+    await this.auditService.record({
+      organizationId: user.organizationId,
+      userId: user.userId,
+      eventType: 'customer.permanently_deleted',
+      entityType: 'customer',
+      entityId: customer.id,
+      summary: `Permanently deleted customer ${customer.name} (${customer.code})`,
+    });
+
+    return { permanentlyDeleted: true, id: customer.id };
   }
 
   // Leads

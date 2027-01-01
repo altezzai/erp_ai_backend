@@ -52,17 +52,28 @@ describe('Level 5 Enterprise Security, Finance, Integrations & AI Controls', () 
     await expect(service.getClientProjectDetail(restrictedUser, 'proj-secret')).rejects.toThrow(ForbiddenException);
   });
 
-  it('prevents silent edits to finalized invoices and rejects duplicate payment refs', async () => {
+  it('prevents edits to paid invoices and rejects duplicate payment refs', async () => {
     const invoiceModel = {
-      findOne: jest.fn().mockResolvedValue({
-        id: 'inv-1',
-        organizationId: orgId,
-        isFinalized: true,
-        status: 'sent',
-        balanceDue: 1000,
-        totalAmount: 1000,
-        paidAmount: 0,
-      }),
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'inv-1',
+          organizationId: orgId,
+          isFinalized: true,
+          status: 'paid',
+          balanceDue: 0,
+          totalAmount: 1000,
+          paidAmount: 1000,
+        })
+        .mockResolvedValueOnce({
+          id: 'inv-1',
+          organizationId: orgId,
+          isFinalized: true,
+          status: 'sent',
+          balanceDue: 1000,
+          totalAmount: 1000,
+          paidAmount: 0,
+        }),
     };
     const paymentModel = { findOne: jest.fn().mockResolvedValue({ id: 'pay-existing' }) };
     const service = new BillingService(
@@ -74,7 +85,7 @@ describe('Level 5 Enterprise Security, Finance, Integrations & AI Controls', () 
     );
 
     await expect(service.updateInvoice(restrictedUser, 'inv-1', { notes: 'tamper' })).rejects.toThrow(
-      ForbiddenException,
+      new BadRequestException('Paid invoices cannot be edited.'),
     );
     await expect(
       service.recordPayment(restrictedUser, 'inv-1', { amount: 500, transactionRef: 'TXN-DUP-1' }),
