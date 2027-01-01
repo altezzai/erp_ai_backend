@@ -11,14 +11,22 @@ describe('AttendanceService (Office Geofencing)', () => {
     isSuperAdmin: false,
   };
 
-  const makeService = (orgSettings: Record<string, unknown>) => {
+  const makeService = (
+    orgSettings: Record<string, unknown>,
+    opts: { workPolicy?: 'office_only' | 'hybrid' | 'remote'; approvedWfh?: unknown } = {},
+  ) => {
     const recordModel = {
       findOne: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation((data) => Promise.resolve({ id: 'rec-1', ...data })),
     };
     const correctionModel = {};
     const employeeModel = {
-      findOne: jest.fn().mockResolvedValue({ id: 'emp-1', userId: 'u1', organizationId: 'org1' }),
+      findOne: jest.fn().mockResolvedValue({
+        id: 'emp-1',
+        userId: 'u1',
+        organizationId: 'org1',
+        workPolicy: opts.workPolicy ?? 'office_only',
+      }),
     };
     const orgModel = {
       findByPk: jest.fn().mockResolvedValue({
@@ -26,6 +34,9 @@ describe('AttendanceService (Office Geofencing)', () => {
         workingHours: { start: '09:00', end: '18:00' },
         settings: orgSettings,
       }),
+    };
+    const wfhModel = {
+      findOne: jest.fn().mockResolvedValue(opts.approvedWfh ?? null),
     };
     const sequelize = { transaction: jest.fn((cb) => cb({})) };
     const notificationsService = { create: jest.fn() };
@@ -37,6 +48,7 @@ describe('AttendanceService (Office Geofencing)', () => {
       orgModel as never,
       sequelize as never,
       notificationsService as never,
+      wfhModel as never,
     );
 
     return { service, recordModel };
@@ -90,7 +102,7 @@ describe('AttendanceService (Office Geofencing)', () => {
   });
 
   it('does not block WFH or remote check-in even when far from office', async () => {
-    const { service, recordModel } = makeService(geofenceOn);
+    const { service, recordModel } = makeService(geofenceOn, { workPolicy: 'hybrid' });
     await service.checkIn(actor as never, {
       workMode: 'wfh',
       latitude: 13.5,
@@ -99,6 +111,65 @@ describe('AttendanceService (Office Geofencing)', () => {
     expect(recordModel.create).toHaveBeenCalledWith(
       expect.objectContaining({ workMode: 'wfh' }),
     );
+  });
+
+  it('blocks WFH for office_only employee without approved WFH request, and allows when approved', async () => {
+    const { service: deniedSvc } = makeService(geofenceOn, {
+      workPolicy: 'office_only',
+      approvedWfh: null,
+    });
+    await expect(deniedSvc.checkIn(actor as never, { workMode: 'wfh' })).rejects.toThrow(
+      new BadRequestException('Work From Home requires an approved WFH request for today.'),
+    );
+
+    await expect(deniedSvc.checkIn(actor as never, { workMode: 'remote' })).rejects.toThrow(
+      BadRequestException,
+    );
+
+    const { service: allowedSvc, recordModel } = makeService(geofenceOn, {
+      workPolicy: 'office_only',
+      approvedWfh: { id: 'wfh-1', status: 'approved' },
+    });
+    await allowedSvc.checkIn(actor as never, { workMode: 'wfh' });
+    expect(recordModel.create).toHaveBeenCalledWith(expect.objectContaining({ workMode: 'wfh' }));
+  });
+
+  it('aggregates category-wise Office/WFH/Remote mode summary correctly', async () => {
+    const recordModel = {
+      findAll: jest.fn().mockResolvedValue([
+        { employeeId: 'emp-1', workMode: 'office', workedMinutes: 480 },
+        { employeeId: 'emp-1', workMode: 'wfh', workedMinutes: 420 },
+        { employeeId: 'emp-2', workMode: 'remote', workedMinutes: 540 },
+      ]),
+    };
+    const employeeModel = {
+      findAll: jest.fn().mockResolvedValue([
+        { id: 'emp-1', employeeCode: 'E1', firstName: 'A', lastName: 'One', email: 'a@x.com', workPolicy: 'hybrid' },
+        { id: 'emp-2', employeeCode: 'E2', firstName: 'B', lastName: 'Two', email: 'b@x.com', workPolicy: 'remote' },
+      ]),
+    };
+    const service = new AttendanceService(
+      recordModel as never,
+      {} as never,
+      employeeModel as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const summary = await service.getModeSummary(actor as never, {
+      startDate: '2027-01-01',
+      endDate: '2027-01-31',
+    });
+
+    expect(summary.totals).toEqual({
+      office: { days: 1, hours: 8 },
+      wfh: { days: 1, hours: 7 },
+      remote: { days: 1, hours: 9 },
+      totalDays: 3,
+      totalHours: 24,
+    });
+    expect(summary.items).toHaveLength(2);
   });
 
   it('recalculates workedMinutes when HR/Admin edits checkInAt and checkOutAt', async () => {

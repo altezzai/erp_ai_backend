@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectModel } from '@nestjs/sequelize';
@@ -11,6 +12,7 @@ import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { AttendanceRecord } from './models/attendance-record.model';
 import { AttendanceCorrectionRequest } from './models/attendance-correction.model';
+import { WfhRequest } from './models/wfh-request.model';
 import { Employee } from '../employees/models/employee.model';
 import { Department } from '../departments/models/department.model';
 import { Designation } from '../designations/models/designation.model';
@@ -36,6 +38,7 @@ export class AttendanceService {
     @InjectModel(Organization) private readonly orgModel: typeof Organization,
     private readonly sequelize: Sequelize,
     private readonly notificationsService: NotificationsService,
+    @Optional() @InjectModel(WfhRequest) private readonly wfhModel?: typeof WfhRequest,
   ) {}
 
   private async requireEmployee(actor: AuthenticatedUser) {
@@ -76,8 +79,43 @@ export class AttendanceService {
     }
 
     const org = await this.orgModel.findByPk(actor.organizationId);
-    const workMode = dto?.workMode ?? 'office';
+    const workPolicy = emp.workPolicy || 'office_only';
+    const workMode = dto?.workMode ?? (workPolicy === 'remote' ? 'remote' : 'office');
     const geofence = extractOfficeGeofence(org?.settings);
+
+    // Enforce per-employee workPolicy + approved WFH for office_only employees
+    if (workPolicy === 'office_only') {
+      if (workMode === 'remote') {
+        throw new BadRequestException(
+          'Remote check-in is not permitted under your Office Only work policy.',
+        );
+      }
+      if (workMode === 'wfh') {
+        const todayIST = this.getTodayIST();
+        const approvedWfh = this.wfhModel
+          ? await this.wfhModel.findOne({
+              where: {
+                organizationId: actor.organizationId,
+                employeeId: emp.id,
+                status: 'approved',
+                startDate: { [Op.lte]: todayIST },
+                endDate: { [Op.gte]: todayIST },
+              },
+            })
+          : null;
+        if (!approvedWfh) {
+          throw new BadRequestException(
+            'Work From Home requires an approved WFH request for today.',
+          );
+        }
+      }
+    } else if (workPolicy === 'hybrid') {
+      if (workMode === 'remote') {
+        throw new BadRequestException(
+          'Remote check-in is not permitted under your Hybrid work policy. Please choose Office or WFH.',
+        );
+      }
+    }
 
     const hasCoords =
       typeof dto?.latitude === 'number' &&
@@ -102,6 +140,7 @@ export class AttendanceService {
 
     if (
       workMode === 'office' &&
+      workPolicy !== 'remote' &&
       geofence.officeGeofenceEnabled &&
       geofence.officeLatitude !== null &&
       geofence.officeLongitude !== null
@@ -597,5 +636,150 @@ export class AttendanceService {
     );
 
     return { date: todayIST, autoCheckedOutCount };
+  }
+
+  private getCurrentMonthRangeIST(): { startDate: string; endDate: string } {
+    const todayIST = this.getTodayIST(); // YYYY-MM-DD
+    const [yearStr, monthStr] = todayIST.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr); // 1-12
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return {
+      startDate: `${yearStr}-${monthStr}-01`,
+      endDate: `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+
+  private aggregateModeBuckets(records: Array<{ workMode: string; workedMinutes: number }>) {
+    const buckets = {
+      office: { days: 0, minutes: 0 },
+      wfh: { days: 0, minutes: 0 },
+      remote: { days: 0, minutes: 0 },
+    };
+
+    for (const r of records) {
+      const mode =
+        r.workMode === 'wfh' ? 'wfh' : r.workMode === 'remote' ? 'remote' : 'office';
+      buckets[mode].days += 1;
+      buckets[mode].minutes += Number(r.workedMinutes || 0);
+    }
+
+    const toHours = (mins: number) => Number((mins / 60).toFixed(2));
+    const office = { days: buckets.office.days, hours: toHours(buckets.office.minutes) };
+    const wfh = { days: buckets.wfh.days, hours: toHours(buckets.wfh.minutes) };
+    const remote = { days: buckets.remote.days, hours: toHours(buckets.remote.minutes) };
+    const totalDays = office.days + wfh.days + remote.days;
+    const totalHours = toHours(
+      buckets.office.minutes + buckets.wfh.minutes + buckets.remote.minutes,
+    );
+
+    return { office, wfh, remote, totalDays, totalHours };
+  }
+
+  async getModeSummary(
+    actor: AuthenticatedUser,
+    query: { startDate?: string; endDate?: string; departmentId?: string; employeeId?: string },
+  ) {
+    const defaults = this.getCurrentMonthRangeIST();
+    const startDate = query.startDate || defaults.startDate;
+    const endDate = query.endDate || defaults.endDate;
+
+    const empWhere: Record<string, unknown> = {
+      organizationId: actor.organizationId,
+      employmentStatus: 'active',
+    };
+    if (query.departmentId) empWhere.departmentId = query.departmentId;
+    if (query.employeeId) empWhere.id = query.employeeId;
+
+    const [employees, records] = await Promise.all([
+      this.employeeModel.findAll({
+        where: empWhere,
+        attributes: ['id', 'employeeCode', 'firstName', 'lastName', 'email', 'profilePhotoUrl', 'workPolicy'],
+        include: [
+          { model: Department, attributes: ['id', 'name'] },
+          { model: Designation, attributes: ['id', 'name'] },
+        ],
+        order: [['firstName', 'ASC']],
+      }),
+      this.recordModel.findAll({
+        where: {
+          organizationId: actor.organizationId,
+          attendanceDate: { [Op.between]: [startDate, endDate] },
+          status: { [Op.in]: ['present', 'late', 'wfh', 'half_day'] },
+        },
+        attributes: ['employeeId', 'workMode', 'workedMinutes'],
+      }),
+    ]);
+
+    const empIdSet = new Set(employees.map((e) => e.id));
+    const recordsByEmp = new Map<string, Array<{ workMode: string; workedMinutes: number }>>();
+    const filteredRecords: Array<{ workMode: string; workedMinutes: number }> = [];
+
+    for (const r of records) {
+      if (!empIdSet.has(r.employeeId)) continue;
+      const entry = { workMode: r.workMode, workedMinutes: Number(r.workedMinutes || 0) };
+      filteredRecords.push(entry);
+      const arr = recordsByEmp.get(r.employeeId) ?? [];
+      arr.push(entry);
+      recordsByEmp.set(r.employeeId, arr);
+    }
+
+    const totals = this.aggregateModeBuckets(filteredRecords);
+    const items = employees.map((emp) => {
+      const empSummary = this.aggregateModeBuckets(recordsByEmp.get(emp.id) ?? []);
+      return {
+        employee: {
+          id: emp.id,
+          employeeCode: emp.employeeCode,
+          firstName: emp.firstName,
+          lastName: emp.lastName,
+          email: emp.email,
+          profilePhotoUrl: emp.profilePhotoUrl,
+          workPolicy: emp.workPolicy,
+          department: emp.department ? { id: emp.department.id, name: emp.department.name } : null,
+          designation: emp.designation
+            ? { id: emp.designation.id, name: emp.designation.name }
+            : null,
+        },
+        ...empSummary,
+      };
+    });
+
+    return {
+      startDate,
+      endDate,
+      totals,
+      items,
+    };
+  }
+
+  async getMyModeSummary(
+    actor: AuthenticatedUser,
+    query: { startDate?: string; endDate?: string },
+  ) {
+    const emp = await this.requireEmployee(actor);
+    const defaults = this.getCurrentMonthRangeIST();
+    const startDate = query.startDate || defaults.startDate;
+    const endDate = query.endDate || defaults.endDate;
+
+    const records = await this.recordModel.findAll({
+      where: {
+        organizationId: actor.organizationId,
+        employeeId: emp.id,
+        attendanceDate: { [Op.between]: [startDate, endDate] },
+        status: { [Op.in]: ['present', 'late', 'wfh', 'half_day'] },
+      },
+      attributes: ['workMode', 'workedMinutes'],
+    });
+
+    const totals = this.aggregateModeBuckets(
+      records.map((r) => ({ workMode: r.workMode, workedMinutes: Number(r.workedMinutes || 0) })),
+    );
+
+    return {
+      startDate,
+      endDate,
+      totals,
+    };
   }
 }

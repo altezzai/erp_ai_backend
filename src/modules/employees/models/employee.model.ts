@@ -118,6 +118,13 @@ export class Employee extends Model<Employee> {
   })
   employmentType: 'full_time' | 'part_time' | 'contract' | 'intern' | 'consultant';
 
+  @Default('office_only')
+  @Column({
+    type: DataType.ENUM('office_only', 'hybrid', 'remote'),
+    allowNull: false,
+  })
+  workPolicy: 'office_only' | 'hybrid' | 'remote';
+
   @Default('active')
   @Column({
     type: DataType.ENUM('active', 'inactive', 'on_leave', 'probation', 'terminated'),

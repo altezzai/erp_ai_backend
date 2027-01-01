@@ -64,6 +64,7 @@ import { Timesheet } from './modules/timesheets/models/timesheet.model';
 import { AttendanceRecord } from './modules/attendance/models/attendance-record.model';
 import { AttendanceCorrectionRequest } from './modules/attendance/models/attendance-correction.model';
 import { WeeklyHourTarget } from './modules/attendance/models/weekly-hour-target.model';
+import { WfhRequest } from './modules/attendance/models/wfh-request.model';
 import { LeaveType } from './modules/leave-management/models/leave-type.model';
 import { EmployeeLeaveBalance } from './modules/leave-management/models/employee-leave-balance.model';
 import { LeaveRequest } from './modules/leave-management/models/leave-request.model';
@@ -217,6 +218,7 @@ export const ALL_MODELS = [
   AttendanceRecord,
   AttendanceCorrectionRequest,
   WeeklyHourTarget,
+  WfhRequest,
   LeaveType,
   EmployeeLeaveBalance,
   LeaveRequest,

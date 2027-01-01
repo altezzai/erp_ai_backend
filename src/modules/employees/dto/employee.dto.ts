@@ -91,6 +91,14 @@ export class CreateEmployeeDto {
   @IsString()
   workLocation?: string;
 
+  @ApiPropertyOptional({
+    enum: ['office_only', 'hybrid', 'remote'],
+    default: 'office_only',
+  })
+  @IsOptional()
+  @IsIn(['office_only', 'hybrid', 'remote'])
+  workPolicy?: 'office_only' | 'hybrid' | 'remote';
+
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
@@ -195,6 +203,14 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsString()
   workLocation?: string;
+
+  @ApiPropertyOptional({
+    enum: ['office_only', 'hybrid', 'remote'],
+    default: 'office_only',
+  })
+  @IsOptional()
+  @IsIn(['office_only', 'hybrid', 'remote'])
+  workPolicy?: 'office_only' | 'hybrid' | 'remote';
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()

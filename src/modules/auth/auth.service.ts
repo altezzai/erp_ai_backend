@@ -300,7 +300,14 @@ export class AuthService {
     }
     const employee = await this.employeeModel.findOne({
       where: { userId: user.id, organizationId: user.organizationId },
-      attributes: ['id', 'employeeCode', 'departmentId', 'designationId', 'reportingManagerId'],
+      attributes: [
+        'id',
+        'employeeCode',
+        'departmentId',
+        'designationId',
+        'reportingManagerId',
+        'workPolicy',
+      ],
     });
     return {
       ...this.formatUserResponse(user),

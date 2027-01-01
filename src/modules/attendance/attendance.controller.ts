@@ -172,4 +172,25 @@ export class AttendanceController {
   deleteWeeklyTargetOverride(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.weeklyTargetsService.deleteOverride(user, id);
   }
+
+  // --- Category-Wise Attendance Summary (Office / WFH / Remote) ---
+  @Get('mode-summary/my')
+  @ApiOperation({ summary: 'Get authenticated employee Office/WFH/Remote attendance summary' })
+  getMyModeSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: { startDate?: string; endDate?: string },
+  ) {
+    return this.service.getMyModeSummary(user, query);
+  }
+
+  @Get('mode-summary')
+  @RequirePermissions('attendance.manage')
+  @ApiOperation({ summary: 'Get organization Office/WFH/Remote attendance summary (Admin/HR)' })
+  getModeSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query()
+    query: { startDate?: string; endDate?: string; departmentId?: string; employeeId?: string },
+  ) {
+    return this.service.getModeSummary(user, query);
+  }
 }

@@ -62,6 +62,31 @@ export interface SendLeaveDecisionEmailInput {
   portalUrl: string;
 }
 
+export interface SendWfhRequestSubmittedEmailInput {
+  to: string;
+  recipientName?: string;
+  employeeName: string;
+  employeeCode?: string | null;
+  departmentName?: string | null;
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  reason: string;
+  reviewUrl: string;
+}
+
+export interface SendWfhDecisionEmailInput {
+  to: string;
+  employeeName?: string;
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  decision: 'approved' | 'rejected';
+  reviewerName?: string;
+  reviewNote?: string | null;
+  portalUrl: string;
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -374,6 +399,127 @@ export class MailService {
         <p style="margin: 24px 0;">
           <a href="${safeUrl}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: 600;">
             View Leave Requests
+          </a>
+        </p>
+      </div>
+    `.trim();
+
+    return this.dispatch({ to: input.to, subject, html, text });
+  }
+
+  async sendWfhRequestSubmittedEmail(
+    input: SendWfhRequestSubmittedEmailInput,
+  ): Promise<MailSendResult> {
+    const greeting = input.recipientName?.trim() ? `Hi ${input.recipientName.trim()},` : 'Hi,';
+    const daysLabel = `${input.totalDays} ${input.totalDays === 1 ? 'day' : 'days'}`;
+    const dateRange =
+      input.startDate === input.endDate
+        ? input.startDate
+        : `${input.startDate} → ${input.endDate}`;
+
+    const subject = `[Altezzai] New WFH Request from ${input.employeeName}`;
+    const text = [
+      greeting,
+      '',
+      `${input.employeeName}${input.employeeCode ? ` (${input.employeeCode})` : ''} has submitted a Work From Home (WFH) request.`,
+      ...(input.departmentName ? [`Department: ${input.departmentName}`] : []),
+      `Dates: ${dateRange}`,
+      `Duration: ${daysLabel}`,
+      `Reason: ${input.reason}`,
+      '',
+      'Review this WFH request here:',
+      input.reviewUrl,
+    ].join('\n');
+
+    const safeGreeting = this.escapeHtml(greeting);
+    const safeEmp = this.escapeHtml(input.employeeName);
+    const safeCode = input.employeeCode ? this.escapeHtml(input.employeeCode) : null;
+    const safeDept = input.departmentName ? this.escapeHtml(input.departmentName) : null;
+    const safeDates = this.escapeHtml(dateRange);
+    const safeDays = this.escapeHtml(daysLabel);
+    const safeReason = this.escapeHtml(input.reason);
+    const safeUrl = this.escapeHtml(input.reviewUrl);
+
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #1f2937;">
+        <div style="margin-bottom: 16px; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; color: #2563eb; text-transform: uppercase;">Altezzai ERP</div>
+        <h2 style="margin: 0 0 12px; color: #111827;">New Work From Home Request</h2>
+        <p style="margin: 0 0 12px; line-height: 1.5;">${safeGreeting}</p>
+        <p style="margin: 0 0 16px; line-height: 1.5;">
+          <strong>${safeEmp}</strong>${safeCode ? ` (${safeCode})` : ''} has requested Work From Home and is awaiting review.
+        </p>
+        <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 16px; margin: 0 0 20px; font-size: 14px; line-height: 1.6;">
+          ${safeDept ? `<p style="margin: 0 0 4px;"><strong>Department:</strong> ${safeDept}</p>` : ''}
+          <p style="margin: 0 0 4px;"><strong>Dates:</strong> ${safeDates}</p>
+          <p style="margin: 0 0 4px;"><strong>Duration:</strong> ${safeDays}</p>
+          <p style="margin: 0;"><strong>Reason:</strong> ${safeReason}</p>
+        </div>
+        <p style="margin: 24px 0;">
+          <a href="${safeUrl}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: 600;">
+            Review WFH Request
+          </a>
+        </p>
+        <p style="margin: 0; font-size: 13px; color: #4b5563; line-height: 1.5;">
+          Or copy and paste this link into your browser:<br />
+          <a href="${safeUrl}" style="color: #2563eb; word-break: break-all;">${safeUrl}</a>
+        </p>
+      </div>
+    `.trim();
+
+    return this.dispatch({ to: input.to, subject, html, text });
+  }
+
+  async sendWfhDecisionEmail(input: SendWfhDecisionEmailInput): Promise<MailSendResult> {
+    const isApproved = input.decision === 'approved';
+    const decisionLabel = isApproved ? 'Approved' : 'Rejected';
+    const greeting = input.employeeName?.trim() ? `Hi ${input.employeeName.trim()},` : 'Hi,';
+    const daysLabel = `${input.totalDays} ${input.totalDays === 1 ? 'day' : 'days'}`;
+    const dateRange =
+      input.startDate === input.endDate
+        ? input.startDate
+        : `${input.startDate} → ${input.endDate}`;
+
+    const subject = `[Altezzai] Your WFH Request Was ${decisionLabel}`;
+    const text = [
+      greeting,
+      '',
+      `Your Work From Home request (${dateRange}, ${daysLabel}) has been ${decisionLabel.toLowerCase()}${input.reviewerName ? ` by ${input.reviewerName}` : ''}.`,
+      ...(input.reviewNote?.trim() ? ['', `Note: ${input.reviewNote.trim()}`] : []),
+      '',
+      'View your WFH requests here:',
+      input.portalUrl,
+    ].join('\n');
+
+    const safeGreeting = this.escapeHtml(greeting);
+    const safeDates = this.escapeHtml(dateRange);
+    const safeDays = this.escapeHtml(daysLabel);
+    const safeReviewer = input.reviewerName ? this.escapeHtml(input.reviewerName) : null;
+    const safeNote = input.reviewNote?.trim() ? this.escapeHtml(input.reviewNote.trim()) : null;
+    const safeUrl = this.escapeHtml(input.portalUrl);
+    const badgeColor = isApproved ? '#16a34a' : '#dc2626';
+
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #1f2937;">
+        <div style="margin-bottom: 16px; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; color: #2563eb; text-transform: uppercase;">Altezzai ERP</div>
+        <h2 style="margin: 0 0 12px; color: #111827;">
+          WFH Request <span style="color: ${badgeColor};">${decisionLabel}</span>
+        </h2>
+        <p style="margin: 0 0 12px; line-height: 1.5;">${safeGreeting}</p>
+        <p style="margin: 0 0 16px; line-height: 1.5;">
+          Your Work From Home request has been <strong>${decisionLabel.toLowerCase()}</strong>${safeReviewer ? ` by <strong>${safeReviewer}</strong>` : ''}.
+        </p>
+        <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 16px; margin: 0 0 20px; font-size: 14px; line-height: 1.6;">
+          <p style="margin: 0 0 4px;"><strong>Dates:</strong> ${safeDates}</p>
+          <p style="margin: 0;"><strong>Duration:</strong> ${safeDays}</p>
+        </div>
+        ${
+          safeNote
+            ? `<div style="border-left: 3px solid ${badgeColor}; padding-left: 12px; margin: 0 0 20px; color: #374151; font-size: 14px; line-height: 1.5;"><strong>Reviewer Note:</strong> ${safeNote}</div>`
+            : ''
+        }
+        <p style="margin: 24px 0;">
+          <a href="${safeUrl}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: 600;">
+            View WFH Requests
           </a>
         </p>
       </div>

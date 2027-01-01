@@ -185,6 +185,7 @@ export class EmployeesService {
       joiningDate: dto.joiningDate ?? null,
       employmentType: dto.employmentType ?? 'full_time',
       employmentStatus: dto.employmentStatus ?? 'active',
+      workPolicy: dto.workPolicy ?? 'office_only',
       workLocation: dto.workLocation ?? null,
       skills: dto.skills ?? [],
       experienceYears: dto.experienceYears ?? 0,

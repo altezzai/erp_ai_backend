@@ -166,3 +166,20 @@ export class UpsertWeeklyTargetOverrideDto {
   @MaxLength(255)
   reason?: string | null;
 }
+
+export class CreateWfhRequestDto {
+  @ApiPropertyOptional({ example: '2027-01-02' })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'startDate must be in YYYY-MM-DD format' })
+  startDate: string;
+
+  @ApiPropertyOptional({ example: '2027-01-02' })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'endDate must be in YYYY-MM-DD format' })
+  endDate: string;
+
+  @ApiPropertyOptional({ maxLength: 1000 })
+  @IsString()
+  @MaxLength(1000)
+  reason: string;
+}
